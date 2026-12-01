@@ -359,6 +359,20 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   // Invalidates the right to select a conversation after navigation, including
   // while its budget check has not yet started creation.
   const conversationTargetRef = useRef(0);
+  const attachmentGenerationRef = useRef(0);
+  const attachmentGeneration = attachmentGenerationRef.current;
+  const attachmentTarget = conversationTargetRef.current;
+  const [failedSubmissions, setFailedSubmissions] = useState<Array<{
+    text: string;
+    attachments: ChatAttachment[];
+    conversationId: string | null;
+    scope: ChatScope;
+    projectId: string | null;
+    model: string;
+    uncertain: boolean;
+  }>>([]);
+  const failedSubmission = failedSubmissions[0] ?? null;
+  const pendingRecoveryRef = useRef<{ id: string | null; target: number } | null>(null);
   const [modelSaving, setModelSaving] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [budgetPrompt, setBudgetPrompt] = useState<{ used: number; limit: number } | null>(
@@ -414,9 +428,19 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     const id = conversations.active?.id ?? null;
     if (syncedConversationIdRef.current === id) return;
     syncedConversationIdRef.current = id;
-    setPendingAttachments([]);
     setPermissions(conversations.active?.permissions ?? DEFAULT_AGENT_PERMISSIONS);
-  }, [conversations.active]);
+    const recovery = pendingRecoveryRef.current;
+    if (recovery && recovery.target === conversationTargetRef.current && recovery.id === id && failedSubmission) {
+      pendingRecoveryRef.current = null;
+      // The user can type while a conversation is loading. Never overwrite it.
+      if (composerText.trim() || pendingAttachments.length) return;
+      setComposerText(failedSubmission.text);
+      setPendingAttachments(failedSubmission.attachments);
+      setFailedSubmissions((current) => current.slice(1));
+      return;
+    }
+    setPendingAttachments([]);
+  }, [conversations.active, failedSubmission, composerText, pendingAttachments]);
 
   // Pick up turns the main process saved before it quit; they show as
   // interrupted instead of a spinner that can never finish.
@@ -745,6 +769,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       setSidebarOpen(false);
       setSection('chat');
       conversationTargetRef.current += 1;
+      setPendingAttachments([]);
       setDraftModel('');
       void conversations.select(external.id);
     });
@@ -861,6 +886,8 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       draftModel?: string;
       budgetConfirmed?: boolean;
       shouldSelectCreated?: () => boolean;
+      onCreated?: (conversation: Conversation) => void;
+      onUncertainAppend?: () => void;
       /** Files attached to this turn only. */
       attachments?: ChatAttachment[];
     }
@@ -890,6 +917,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
           ...(options.draftModel ? { model: options.draftModel } : {}),
           permissions
         }, options.shouldSelectCreated?.() ?? true);
+        options.onCreated?.(conversation);
       } catch (cause) {
         if (mountedRef.current) setActionError(messageOf(cause));
         return false;
@@ -910,10 +938,21 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       try {
         await conversations.append(conversation.id, userMessage);
       } catch (cause) {
-        if (mountedRef.current) setActionError(messageOf(cause));
-        // The user message never reached the conversation, so the caller must
-        // keep the draft instead of clearing it.
-        return false;
+        // An IPC error can arrive after the write. Check the message id before
+        // offering a retry so an already stored turn is not appended twice.
+        let stored = false;
+        try {
+          const latest = await window.studyCoach?.getConversation(conversation.id);
+          stored = latest?.messages.some((message) => message.id === userMessage.id) ?? false;
+        } catch {
+          options.onUncertainAppend?.();
+          if (mountedRef.current) setActionError('无法确认消息是否已保存，请先检查原对话再恢复重试。');
+          return false;
+        }
+        if (!stored) {
+          if (mountedRef.current) setActionError(messageOf(cause));
+          return false;
+        }
       }
       if (turnAttachments.length > 0) {
         sentAttachmentsRef.current.set(userMessage.id, turnAttachments);
@@ -1018,8 +1057,22 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     setSubmitting(true);
     const target = conversationTargetRef.current;
     const conversation = conversations.active;
+    const snapshot = {
+      text, attachments: pendingAttachments, conversationId: conversation?.id ?? null,
+      scope: chatScope, projectId, model: draftModel, uncertain: false
+    };
+    attachmentGenerationRef.current += 1;
+    setPendingAttachments([]);
+    let sent = false;
     try {
-      if (!(await confirmBudget())) return false;
+      if (!(await confirmBudget())) {
+        if (target === conversationTargetRef.current) {
+          setComposerText((current) => current.trim() ? `${text}\n${current}` : text);
+          setPendingAttachments(snapshot.attachments);
+          sent = true; // Cancellation was restored to the same draft.
+        }
+        return true;
+      }
       if (editingMessageId && conversation) {
         const index = conversation.messages.findIndex(
           (message) => message.id === editingMessageId
@@ -1029,25 +1082,32 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
             await conversations.truncate(conversation.id, index);
           } catch (cause) {
             setActionError(messageOf(cause));
-            return false;
+            return true;
           }
         }
       }
       setEditingMessageId(null);
-      const sent = await runTurn(text, {
+      sent = await runTurn(text, {
         appendUser: true,
         conversation,
+        workspaceId: chatWorkspaceId,
         ...(!conversation && draftModel ? { draftModel } : {}),
         budgetConfirmed: true,
         shouldSelectCreated: () => target === conversationTargetRef.current,
-        attachments: pendingAttachments
+        onCreated: (created) => { snapshot.conversationId = created.id; },
+        onUncertainAppend: () => { snapshot.uncertain = true; },
+        attachments: snapshot.attachments
       });
-      // Do not clear attachments staged after navigating to another draft.
-      if (sent && target === conversationTargetRef.current) setPendingAttachments([]);
-      return sent;
+      return true;
+    } catch (cause) {
+      if (mountedRef.current) setActionError(messageOf(cause));
+      return true;
     } finally {
       submittingRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+        if (!sent) setFailedSubmissions((current) => [...current, snapshot]);
+      }
     }
   }
 
@@ -1384,8 +1444,31 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     guardSettings(() => applySection(next));
   }
 
+  function restoreFailedSubmission() {
+    if (!failedSubmission || composerText.trim() || pendingAttachments.length || conversations.selecting || submitting) return;
+    const failed = failedSubmission;
+    conversationTargetRef.current += 1;
+    attachmentGenerationRef.current += 1;
+    setSection('chat');
+    setChatScope(failed.scope);
+    setProjectId(failed.projectId);
+    setDraftModel(failed.model);
+    setActionError(null);
+    setEditingMessageId(null);
+    if ((conversations.active?.id ?? null) === failed.conversationId) {
+      setComposerText(failed.text);
+      setPendingAttachments(failed.attachments);
+      setFailedSubmissions((current) => current.slice(1));
+      return;
+    }
+    pendingRecoveryRef.current = { id: failed.conversationId, target: conversationTargetRef.current };
+    if (failed.conversationId) void conversations.select(failed.conversationId);
+    else conversations.startDraft();
+  }
+
   function resetDraftState() {
     conversationTargetRef.current += 1;
+    setPendingAttachments([]);
     conversations.startDraft();
     setDraftModel('');
     setActionError(null);
@@ -1399,6 +1482,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   /** Leaves the open conversation but keeps a typed composer draft. */
   function leaveConversation() {
     conversationTargetRef.current += 1;
+    setPendingAttachments([]);
     conversations.startDraft();
     setDraftModel('');
     setActionError(null);
@@ -1581,6 +1665,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       // in the background and is already visible when the user comes back.
       conversationRuns.clearSettled(id);
       conversationTargetRef.current += 1;
+      setPendingAttachments([]);
       setDraftModel('');
       setActionError(null);
       setEditingMessageId(null);
@@ -1801,6 +1886,15 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
         </div>
       ) : null}
 
+      {failedSubmission ? (
+        <div role="status" className="shrink-0 bg-amber-100 px-4 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
+          <p>{failedSubmission.uncertain ? '无法确认上一条消息是否已保存，请先检查原对话以免重复发送。' : '上一条消息未发送，请恢复到原对话后重试。'} 文字和 {failedSubmission.attachments.length} 个附件暂存于当前窗口，关闭后将丢失。</p>
+          <p className="break-words">{failedSubmission.text}</p>
+          {failedSubmission.attachments.length > 0 ? <p>附件：{failedSubmission.attachments.map((item) => item.name).join('、')}</p> : null}
+          <button type="button" onClick={restoreFailedSubmission} disabled={Boolean(composerText.trim() || pendingAttachments.length || conversations.selecting || submitting)} className="font-medium underline disabled:opacity-40">恢复到原对话</button>
+          {composerText.trim() || pendingAttachments.length ? <p>请先处理当前输入框中的文字和附件，避免覆盖。</p> : null}
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1">
         {sidebarOpen && isNarrowScreen() ? (
           <button
@@ -1901,7 +1995,11 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
               sidebarOpen={sidebarOpen}
               typingStatus={typingStatus}
               attachments={pendingAttachments}
-              onAttachmentsChange={setPendingAttachments}
+              onAttachmentsChange={(items) => {
+                if (attachmentGeneration === attachmentGenerationRef.current && attachmentTarget === conversationTargetRef.current) {
+                  setPendingAttachments(items);
+                }
+              }}
               permissions={permissions}
               onPermissionsChange={changePermissions}
               {...(!conversations.selecting ? { onOpenModelPicker: openModelPicker } : {})}

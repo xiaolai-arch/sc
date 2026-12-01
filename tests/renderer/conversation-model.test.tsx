@@ -162,8 +162,13 @@ test('a failed delayed creation keeps both the failed message and later draft', 
   await userEvent.click(screen.getByRole('button', { name: '考研' }));
   await userEvent.type(screen.getByLabelText('向阿咲提问'), 'second draft');
   await act(async () => { reject(new Error('failed')); });
-  await waitFor(() => expect(screen.getByLabelText('向阿咲提问')).toHaveValue('first failed\nsecond draft'));
-  expect(screen.getByText(/上一条消息未发送/)).toBeInTheDocument();
+  await screen.findByText(/上一条消息未发送/);
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('second draft');
+  expect(screen.getByText('first failed')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '恢复到原对话' })).toBeDisabled();
+  await userEvent.clear(screen.getByLabelText('向阿咲提问'));
+  await userEvent.click(screen.getByRole('button', { name: '恢复到原对话' }));
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('first failed');
   expect(await api.listConversations()).toHaveLength(0);
 });
 
