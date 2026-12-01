@@ -643,7 +643,6 @@ export function SettingsPage({
         setError('保存未完成：部分设置可能已生效，密钥可能已被清除或保存。请检查设置并重新输入密钥后重试。');
       } catch {
         setSaveRecoveryRequired(true);
-        setError('保存未完成，部分设置或密钥可能已改变，且无法核对当前设置。请重新打开设置并检查后重试。');
       }
     } finally {
       setSaving(false);
@@ -665,8 +664,6 @@ export function SettingsPage({
       setApiKey('');
       setConfirmClearKey(false);
       setStatus('已清除 API Key');
-      baselineRef.current = formSnapshot('');
-      setDirty(false);
     } catch {
       setKeyConfigured(null);
       setConfirmClearKey(false);
@@ -983,8 +980,13 @@ export function SettingsPage({
         </div>
       </header>
 
-      {status || error ? (
+      {status || error || saveRecoveryRequired ? (
         <div className="mt-4 flex flex-wrap items-center gap-4">
+          {saveRecoveryRequired ? (
+            <p role="alert" className="text-sm text-[#d70015] dark:text-[#ff7b72]">
+              保存未完成，部分设置或密钥可能已改变，且无法核对当前设置。请重新打开设置并检查后重试。
+            </p>
+          ) : null}
           {status ? (
             <p role="status" className="inline-flex items-center gap-2 text-sm text-[#1d1d1f] dark:text-[#f5f5f7]">
               <CheckIcon className="h-4 w-4 text-[#34c759]" />

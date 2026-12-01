@@ -204,10 +204,11 @@ test('reads real stored key status after reopening from local CLI', async () => 
 });
 
 test('blocks retry if the persisted provider cannot be reconciled', async () => {
+  const setApiKey = vi.fn().mockResolvedValue(undefined);
   window.studyCoach = {
     getSettings: vi.fn().mockResolvedValueOnce(settings).mockRejectedValue(new Error('read failed')),
     updateSettings: vi.fn().mockRejectedValue(new Error('write failed')),
-    setApiKey: vi.fn().mockResolvedValue(undefined)
+    setApiKey
   } as never;
   render(<SettingsPage onClose={() => {}} />);
   await screen.findByLabelText('模型名称');
@@ -216,8 +217,28 @@ test('blocks retry if the persisted provider cannot be reconciled', async () => 
   expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
   await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
-  expect(window.studyCoach!.setApiKey).toHaveBeenCalledWith('');
+  expect(setApiKey).toHaveBeenCalledWith('');
   expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('请重新打开设置并检查后重试');
+  expect(screen.getByRole('status')).toHaveTextContent('已清除 API Key');
+});
+
+test('clearing only an unsaved key removes its dirty state', async () => {
+  const onDirtyChange = vi.fn();
+  const updateSettings = vi.fn();
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(settings),
+    updateSettings,
+    setApiKey: vi.fn().mockResolvedValue(undefined)
+  } as never;
+  render(<SettingsPage onClose={() => {}} hasApiKey onDirtyChange={onDirtyChange} />);
+  await screen.findByLabelText('API Key');
+  await userEvent.type(screen.getByLabelText('API Key'), 'temporary-key');
+  await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+  expect(updateSettings).not.toHaveBeenCalled();
 });
 
 test('shows whether a key is configured and clears it after confirmation', async () => {

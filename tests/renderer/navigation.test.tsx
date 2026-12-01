@@ -411,6 +411,45 @@ test('warns before leaving settings with unsaved edits', async () => {
   ).toBeInTheDocument();
 });
 
+test('keeps navigation protection for other edits after clearing a key', async () => {
+  const { api } = setup();
+  await api.setApiKey('test-key');
+  const updateSettings = vi.spyOn(api, 'updateSettings');
+  await mount(api);
+  await userEvent.click(screen.getByRole('button', { name: '打开设置' }));
+  const name = await screen.findByLabelText('称呼');
+  await userEvent.clear(name);
+  await userEvent.type(name, 'new name');
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  await screen.findByText('未配置');
+  expect(updateSettings).not.toHaveBeenCalled();
+  await userEvent.click(nav().getByRole('button', { name: '记忆' }));
+  expect(await screen.findByText('设置尚未保存')).toBeInTheDocument();
+  expect(screen.getByLabelText('称呼')).toHaveValue('new name');
+});
+
+test('guards unsaved edits after failed recovery and clearing a key', async () => {
+  const { api } = setup();
+  await api.setApiKey('test-key');
+  await mount(api);
+  await userEvent.click(screen.getByRole('button', { name: '打开设置' }));
+  const name = await screen.findByLabelText('称呼');
+  await userEvent.clear(name);
+  await userEvent.type(name, 'new name');
+  vi.spyOn(api, 'updateSettings').mockRejectedValue(new Error('write failed'));
+  vi.spyOn(api, 'getSettings').mockRejectedValue(new Error('read failed'));
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('请重新打开设置');
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  expect(await screen.findByText('未配置')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('请重新打开设置');
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+  await userEvent.click(nav().getByRole('button', { name: '记忆' }));
+  expect(await screen.findByText('设置尚未保存')).toBeInTheDocument();
+});
+
 test('defers a tray/notification open until unsaved settings are resolved', async () => {
   const { api } = setup();
   let open: ((id: string) => void) | null = null;
