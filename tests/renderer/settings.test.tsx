@@ -43,6 +43,72 @@ test('saves provider model and api key without echoing the key', async () => {
   expect(screen.getByLabelText('API Key')).toHaveValue('');
 });
 
+test('warns before an endpoint change clears the saved key', async () => {
+  const setKey = vi.fn().mockResolvedValue(undefined);
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(settings),
+    updateSettings: vi.fn().mockResolvedValue(settings),
+    setApiKey: setKey
+  } as never;
+  render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('模型名称');
+  await pickOption('提供商', 'OpenAI 兼容');
+  expect(screen.getByText(/保存时会清除旧端点的密钥/)).toBeInTheDocument();
+  expect(screen.getByLabelText('API Key')).toHaveAttribute('placeholder', '输入新端点的 API Key（可留空）');
+  await userEvent.type(screen.getByLabelText('Base URL'), 'https://example.test/v1');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(setKey).toHaveBeenCalledWith(''));
+});
+
+test('reconciles a provider written before a failed update before retrying', async () => {
+  const nextProvider = { kind: 'openai-compatible', baseURL: 'https://example.test/v1', model: 'model' };
+  const getSettings = vi.fn().mockResolvedValueOnce(settings).mockResolvedValue({ ...settings, provider: nextProvider });
+  const updateSettings = vi.fn().mockRejectedValueOnce(new Error('rebuild failed')).mockResolvedValue(settings);
+  const setApiKey = vi.fn().mockResolvedValue(undefined);
+  window.studyCoach = { getSettings, updateSettings, setApiKey } as never;
+  render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('模型名称');
+  await pickOption('提供商', 'OpenAI 兼容');
+  await userEvent.type(screen.getByLabelText('Base URL'), nextProvider.baseURL);
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('部分设置可能已生效');
+  await pickOption('提供商', 'Anthropic');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(setApiKey).toHaveBeenCalledTimes(2));
+  expect(setApiKey).toHaveBeenLastCalledWith('');
+});
+
+test('reports an uncertain key after its write fails and retries on the saved provider', async () => {
+  const setApiKey = vi.fn().mockRejectedValueOnce(new Error('rebuild failed')).mockResolvedValue(undefined);
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(settings),
+    updateSettings: vi.fn().mockResolvedValue(settings),
+    setApiKey
+  } as never;
+  render(<SettingsPage onClose={() => {}} />);
+  await screen.findByLabelText('API Key');
+  await userEvent.type(screen.getByLabelText('API Key'), 'example-key');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('密钥可能已被清除或保存');
+  expect(screen.getByText('状态未知')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(setApiKey).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole('status')).toHaveTextContent('已保存');
+});
+
+test('blocks retry if the persisted provider cannot be reconciled', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValueOnce(settings).mockRejectedValue(new Error('read failed')),
+    updateSettings: vi.fn().mockRejectedValue(new Error('write failed')),
+    setApiKey: vi.fn().mockResolvedValue(undefined)
+  } as never;
+  render(<SettingsPage onClose={() => {}} />);
+  await screen.findByLabelText('模型名称');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法核对当前设置');
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+});
+
 test('shows whether a key is configured and clears it after confirmation', async () => {
   const setKey = vi.fn().mockResolvedValue(undefined);
   window.studyCoach = {
@@ -430,7 +496,8 @@ test('scans local CLIs and selects a detected agent with native tools', async ()
   expect(screen.getByLabelText('CLI agent')).toHaveTextContent('Claude Code');
   expect(screen.getByLabelText('CLI 命令')).toHaveValue('claude');
 
-  expect(screen.getByLabelText('使用 CLI 原生工具')).toBeChecked();
+  expect(screen.getByLabelText('使用 CLI 原生工具')).not.toBeChecked();
+  await userEvent.click(screen.getByLabelText('使用 CLI 原生工具'));
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
 
   expect(update).toHaveBeenCalledWith(

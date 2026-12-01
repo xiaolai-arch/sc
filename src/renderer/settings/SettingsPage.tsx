@@ -196,7 +196,7 @@ export function SettingsPage({
   const cliScanning = cliModels.loading;
   const cliScanError = cliModels.error;
   const [apiKey, setApiKey] = useState('');
-  const [keyConfigured, setKeyConfigured] = useState(hasApiKey);
+  const [keyConfigured, setKeyConfigured] = useState<boolean | null>(hasApiKey);
   const [confirmClearKey, setConfirmClearKey] = useState(false);
   const [clearingKey, setClearingKey] = useState(false);
   // The API panel holds provider selection and credentials. It starts closed so
@@ -326,6 +326,7 @@ export function SettingsPage({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
   const [saving, setSaving] = useState(false);
+  const [saveRecoveryRequired, setSaveRecoveryRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -450,6 +451,7 @@ export function SettingsPage({
     if (next === cliAgent) return;
     setCliAgent(next);
     setCliCommand(next);
+    setCliNativeTools(false);
     // A model override belongs to the agent it was chosen for; switching agents
     // starts from "inherit" instead of carrying an id the new CLI cannot parse.
     setModel('');
@@ -460,8 +462,6 @@ export function SettingsPage({
     if (!entry.installed) return;
     changeCliAgent(entry.agent);
     setCliCommand(entry.command);
-    // A detected CLI is most useful as a full agent; the user can turn it off.
-    setCliNativeTools(true);
     setStatus(`已选择 ${entry.label}${entry.version ? ` ${entry.version}` : ''}`);
   }
 
@@ -600,6 +600,7 @@ export function SettingsPage({
         // Merged field-by-field: the recorded last-backup facts survive.
         backup: { ageLineEnabled: backupAgeLine }
       });
+      setSavedProvider(provider);
       if (apiKey.trim()) {
         await api.setApiKey(apiKey.trim());
         setKeyConfigured(true);
@@ -618,8 +619,19 @@ export function SettingsPage({
       } catch (cause) {
         setUsageError(friendlyErrorMessage(cause, '用量读取失败。'));
       }
-    } catch (cause) {
-      setError(friendlyErrorMessage(cause, '保存设置失败，请重试。'));
+    } catch {
+      // Both bridge calls can reject after writing (service rebuild may fail).
+      // Re-read the persisted endpoint before allowing a retry, or an old key
+      // could otherwise be sent to a different endpoint on that retry.
+      setKeyConfigured(null);
+      try {
+        const current = await api.getSettings();
+        setSavedProvider(current.provider);
+        setError('保存未完成：部分设置可能已生效，密钥可能已被清除或保存。请检查设置并重新输入密钥后重试。');
+      } catch {
+        setSaveRecoveryRequired(true);
+        setError('保存未完成，部分设置或密钥可能已改变，且无法核对当前设置。请重新打开设置并检查后重试。');
+      }
     } finally {
       setSaving(false);
     }
@@ -642,8 +654,10 @@ export function SettingsPage({
       setStatus('已清除 API Key');
       baselineRef.current = formSnapshot('');
       setDirty(false);
-    } catch (cause) {
-      setError(friendlyErrorMessage(cause, '清除 API Key 失败，请重试。'));
+    } catch {
+      setKeyConfigured(null);
+      setConfirmClearKey(false);
+      setError('清除密钥未完成，密钥可能已被清除；请重新打开设置检查。');
     } finally {
       setClearingKey(false);
     }
@@ -848,6 +862,9 @@ export function SettingsPage({
     }
   }
 
+  const editedEndpoint = kind === 'anthropic' ? 'anthropic' : kind === 'local-cli'
+    ? `local-cli:${cliAgent}` : `${kind}:${baseURL}`;
+  const endpointWillChange = savedProvider !== null && providerEndpoint(savedProvider) !== editedEndpoint;
   const cliEntry = cliScan?.entries.find((entry) => entry.agent === cliAgent) ?? null;
   const cliCatalog = cliEntry?.modelCatalog ?? null;
   const cliModelOptions = catalogOptions(cliCatalog);
@@ -947,7 +964,7 @@ export function SettingsPage({
               关闭
             </Button>
           ) : null}
-          <Button size="sm" disabled={saving} onClick={() => void save()}>
+          <Button size="sm" disabled={saving || clearingKey || saveRecoveryRequired} onClick={() => void save()}>
             {saving ? '正在保存…' : '保存设置'}
           </Button>
         </div>
@@ -1023,6 +1040,9 @@ export function SettingsPage({
               默认使用本机已登录的 CLI；需要接入 API 提供商时展开下方的高级设置。
             </p>
 
+            {kind === 'local-cli' && endpointWillChange ? (
+              <p className="mt-3 text-sm text-[#b25000] dark:text-[#ffa657]">保存切换时会清除旧端点的 API Key。</p>
+            ) : null}
             {kind === 'local-cli' ? (
               <div className="mt-6 grid gap-5 md:grid-cols-2">
                 <div className="rounded-xl border border-black/[0.06] bg-[#f5f5f7]/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.03] md:col-span-2">
@@ -1246,35 +1266,30 @@ export function SettingsPage({
                       : '继承 CLI 默认'}
                   。不选模型时 ASAKI 不会传 --model，CLI 按自己的配置运行。
                 </p>
+                <label className="flex items-start gap-3 rounded-xl border border-black/[0.06] p-3 text-sm text-gray-500 dark:border-white/[0.08] dark:text-[#a1a1a6] md:col-span-2">
+                  <input
+                    type="checkbox"
+                    aria-label="使用 CLI 原生工具"
+                    checked={cliNativeTools}
+                    onChange={(event) => setCliNativeTools(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded-[4px] accent-[#0071e3]"
+                  />
+                  <span>
+                    使用 CLI 原生工具（完整 agent 模式）
+                    <span className="mt-1 block text-xs text-gray-500 dark:text-[#8e8e93]">
+                      让 CLI 在 vault 中直接读文件、改笔记、运行命令和使用联网工具；关闭时只把它当成一次性文本模型，并在临时目录中运行。
+                    </span>
+                  </span>
+                </label>
                 <details className="rounded-xl border border-black/[0.06] px-3 py-2 text-sm text-gray-500 dark:border-white/[0.08] dark:text-[#a1a1a6] md:col-span-2">
                   <summary className="cursor-pointer select-none py-1 text-[13px] font-medium text-[#1d1d1f] dark:text-[#f5f5f7]">
-                    高级设置（命令路径、原生工具、隔离模式）
+                    高级设置（命令路径、隔离模式）
                   </summary>
                   <div className="mt-3 grid gap-4 md:grid-cols-2">
                     <div>
                       <Label htmlFor="settings-cli-command">CLI 命令</Label>
-                      <Input
-                        id="settings-cli-command"
-                        value={cliCommand}
-                        onChange={(event) => setCliCommand(event.target.value)}
-                        placeholder="codex"
-                      />
+                      <Input id="settings-cli-command" value={cliCommand} onChange={(event) => setCliCommand(event.target.value)} placeholder="codex" />
                     </div>
-                    <label className="flex items-start gap-3 rounded-xl border border-black/[0.06] p-3 text-sm text-gray-500 dark:border-white/[0.08] dark:text-[#a1a1a6] md:col-span-2">
-                      <input
-                        type="checkbox"
-                        aria-label="使用 CLI 原生工具"
-                        checked={cliNativeTools}
-                        onChange={(event) => setCliNativeTools(event.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded-[4px] accent-[#0071e3]"
-                      />
-                      <span>
-                        使用 CLI 原生工具（完整 agent 模式）
-                        <span className="mt-1 block text-xs text-gray-500 dark:text-[#8e8e93]">
-                          让 CLI 在 vault 中直接读文件、改笔记、运行命令和使用联网工具；关闭时只把它当成一次性文本模型，并在临时目录中运行。
-                        </span>
-                      </span>
-                    </label>
                     {cliAgent === 'claude' ? (
                       <label className="flex items-start gap-3 text-sm text-gray-500 dark:text-[#a1a1a6] md:col-span-2">
                         <input
@@ -1376,7 +1391,7 @@ export function SettingsPage({
                               : 'text-gray-500 dark:text-[#a1a1a6]'
                           }`}
                         >
-                          {keyConfigured ? '已配置' : '未配置'}
+                          {keyConfigured === null ? '状态未知' : keyConfigured ? '已配置' : '未配置'}
                         </span>
                       </div>
                       <Input
@@ -1384,9 +1399,14 @@ export function SettingsPage({
                         type="password"
                         value={apiKey}
                         onChange={(event) => setApiKey(event.target.value)}
-                        placeholder={keyConfigured ? '已保存，留空则保持不变' : '粘贴 API Key'}
+                        placeholder={endpointWillChange ? '输入新端点的 API Key（可留空）' : keyConfigured ? '已保存，留空则保持不变' : '粘贴 API Key'}
                         autoComplete="off"
                       />
+                      {endpointWillChange ? (
+                        <p className="mt-2 text-sm text-[#b25000] dark:text-[#ffa657]">
+                          保存时会清除旧端点的密钥，避免发送给新端点；留空则新端点没有密钥。
+                        </p>
+                      ) : null}
                       <p className="mt-2 text-sm text-gray-500 dark:text-[#a1a1a6]">
                         {window.studyCoachPrototype
                           ? '原型模式下，API Key 只保存在当前页面内存，刷新页面即清空。'
@@ -1398,7 +1418,7 @@ export function SettingsPage({
                             type="button"
                             variant="danger"
                             size="sm"
-                            disabled={clearingKey}
+                            disabled={clearingKey || saving || saveRecoveryRequired}
                             onClick={() => void clearApiKey()}
                           >
                             {clearingKey

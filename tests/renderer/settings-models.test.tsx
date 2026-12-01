@@ -114,6 +114,22 @@ test('offers the model the CLI config already uses and inherits it by default', 
   expect(patch.provider).toMatchObject({ kind: 'local-cli', agent: 'codex' });
 });
 
+test('selecting a scanned CLI requires an explicit choice to enable native tools', async () => {
+  const { update } = stub();
+  render(<SettingsPage onClose={() => {}} />);
+  await screen.findByRole('button', { name: '使用 Claude Code' });
+  await userEvent.click(screen.getByRole('button', { name: '使用 Claude Code' }));
+  const tools = screen.getByRole('checkbox', { name: '使用 CLI 原生工具' });
+  expect(tools).not.toBeChecked();
+  expect(screen.getByText(/直接读文件、改笔记、运行命令/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(update).toHaveBeenCalled());
+  expect(update.mock.calls.at(-1)?.[0].provider).not.toHaveProperty('nativeTools');
+  await userEvent.click(tools);
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(update.mock.calls.at(-1)?.[0].provider.nativeTools).toBe(true));
+});
+
 test('saves a model chosen from the discovered catalog', async () => {
   const { update } = stub();
   render(<SettingsPage onClose={() => {}} />);
