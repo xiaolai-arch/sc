@@ -11,6 +11,7 @@ import type {
 import type { ButlerReference } from '../../shared/butler-stream';
 import {
   normalizePermissions,
+  attachmentDisplayName,
   type AgentPermissions,
   type MessageAttachment
 } from '../../shared/attachments';
@@ -128,7 +129,7 @@ function normalizeAttachment(value: unknown): MessageAttachment | null {
     : 0;
   const kind = value['kind'] === 'image' || value['kind'] === 'text' ? value['kind'] : null;
   if (!name || !kind) return null;
-  return { name: Array.from(name).slice(0, 160).join(''), mediaType, size, kind };
+  return { name: attachmentDisplayName(name), mediaType, size, kind };
 }
 
 function normalizeMessage(value: unknown): ConversationMessage | null {

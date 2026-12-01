@@ -4,6 +4,19 @@ export type AttachmentKind = 'image' | 'text';
 /** Cap shared by the composer UI and the main-process prompt builder. */
 export const MAX_ATTACHMENTS = 6;
 
+/** Display metadata only: never use this name as a filesystem path. */
+export function attachmentDisplayName(name: string): string {
+  const safe = Array.from(name, (char) =>
+    /[\u0000-\u001f\u007f/\\\ud800-\udfff]/u.test(char) ? '_' : char
+  ).join('').trim() || '附件';
+  const chars = Array.from(safe);
+  if (chars.length <= 160) return safe;
+  const dot = safe.lastIndexOf('.');
+  const suffix = dot > 0 ? Array.from(safe.slice(dot)) : [];
+  const keptSuffix = suffix.length <= 32 ? suffix : [];
+  return `${chars.slice(0, 159 - keptSuffix.length).join('')}…${keptSuffix.join('')}`;
+}
+
 /** A picked file travelling from the renderer to the main process. */
 export type ChatAttachment = {
   name: string;

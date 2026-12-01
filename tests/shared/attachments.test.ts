@@ -1,9 +1,24 @@
 import {
   AGENT_PERMISSION_MODES,
+  attachmentDisplayName,
   modeToPermissions,
   normalizePermissions,
   permissionsToMode
 } from '../../src/shared/attachments';
+
+test('makes filename display metadata safe and preserves Unicode and extensions at the limit', () => {
+  expect(attachmentDisplayName('notes\\draft.txt')).toBe('notes_draft.txt');
+  expect(attachmentDisplayName('a/b\n.txt')).toBe('a_b_.txt');
+  expect(attachmentDisplayName('\ud800.txt')).toBe('_.txt');
+  const exact = `${'a'.repeat(155)}😀.txt`;
+  expect(attachmentDisplayName(exact)).toBe(exact);
+  const long = `${'a'.repeat(155)}😀more.txt`;
+  const display = attachmentDisplayName(long);
+  expect(display).toBe(`${'a'.repeat(155)}….txt`);
+  expect(Array.from(display)).toHaveLength(160);
+  expect(attachmentDisplayName(display)).toBe(display);
+  expect(attachmentDisplayName(`${'😀'.repeat(160)}.txt`)).toBe(`${'😀'.repeat(155)}….txt`);
+});
 
 test('maps each mode to the permissions the agent receives', () => {
   expect(modeToPermissions('readonly')).toEqual({ web: true, write: false, shell: false });

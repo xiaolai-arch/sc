@@ -122,6 +122,50 @@ test('delayed creation keeps attachments on their original turn and stores only 
   }
 });
 
+test('selected synthetic filenames use safe Unicode metadata through real IPC', async () => {
+  const launched = await launchIsolated();
+  const { page, environment } = launched;
+  try {
+    const longName = `${'😀'.repeat(160)}.txt`;
+    const expected = `${'😀'.repeat(155)}….txt`;
+    await page.getByLabel('选择附件').evaluate((input, name) => {
+      const files = new DataTransfer();
+      files.items.add(new File(['private first'], 'notes\\draft.txt', { type: 'text/plain' }));
+      files.items.add(new File(['private second'], name, { type: 'text/plain' }));
+      (input as HTMLInputElement).files = files.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, longName);
+    await expect(page.getByRole('button', { name: '移除附件 notes_draft.txt' })).toBeVisible();
+    await expect(page.getByRole('button', { name: `移除附件 ${expected}` })).toBeVisible();
+    await page.getByLabel('向阿咲提问').fill('filename test');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect.poll(async () => page.evaluate(async () => {
+      const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
+      const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
+      return conversations.find((item) => item?.messages.some((message) => message.text === 'filename test')) ?? null;
+    }), { timeout: 30_000 }).not.toBeNull();
+    const saved = await page.evaluate(async () => {
+      const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
+      const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
+      return conversations.find((item) => item?.messages.some((message) => message.text === 'filename test'))!;
+    });
+    expect(saved.messages.find((message) => message.text === 'filename test')?.attachments?.map((item) => item.name))
+      .toEqual(['notes_draft.txt', expected]);
+    const disk = await readFile(join(environment.userData, 'conversations', `${saved.id}.json`), 'utf8');
+    expect(disk).not.toContain('private first');
+    expect(disk).not.toContain('private second');
+    await expect(page.evaluate(async (id) => {
+      const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
+      await api.appendConversationMessage(id, {
+        id: 'path-injection', role: 'user', text: 'x', createdAt: 'now',
+        attachments: [{ name: 'C:\\private\\secret.txt', mediaType: 'text/plain', size: 1, kind: 'text' }]
+      });
+    }, saved.id)).rejects.toThrow(/消息附件/);
+  } finally {
+    await launched.close();
+  }
+});
+
 test('real IPC error recheck clears its stale banner and long recovery remains usable at narrow width', async ({}, testInfo) => {
   const launched = await launchIsolated();
   const { app, page } = launched;

@@ -1,4 +1,4 @@
-import type { ChatAttachment } from '../../shared/attachments';
+import { attachmentDisplayName, type ChatAttachment } from '../../shared/attachments';
 
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const TEXT_EXTENSIONS = /\.(md|markdown|txt|json|csv|log|yaml|yml|ts|tsx|js|jsx|py|html|css)$/i;
@@ -31,16 +31,17 @@ export async function fileToAttachment(file: File): Promise<ChatAttachment | nul
   const isText = mediaType.startsWith('text/') || TEXT_EXTENSIONS.test(file.name);
   if (!isImage && !isText) return null;
   if (file.size > (isImage ? MAX_BYTES : MAX_TEXT_BYTES)) return null;
+  const name = attachmentDisplayName(file.name);
 
   try {
     if (isImage) {
       const dataUrl = await readAsDataUrl(file);
       const data = base64OfDataUrl(dataUrl);
       if (!data) return null;
-      return { name: file.name, mediaType, size: file.size, kind: 'image', data };
+      return { name, mediaType, size: file.size, kind: 'image', data };
     }
     return {
-      name: file.name,
+      name,
       mediaType: mediaType || 'text/plain',
       size: file.size,
       kind: 'text',

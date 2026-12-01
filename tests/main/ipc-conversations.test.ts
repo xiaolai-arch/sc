@@ -160,9 +160,22 @@ test('accepts bounded attachment metadata but never forwards attachment content 
   }]]);
 });
 
+test('preserves Unicode boundaries and suffix in long attachment metadata', async () => {
+  const { api, calls } = fakeApi();
+  await createIpcHandlers(api).appendConversationMessage({
+    conversationId: 'c1',
+    message: {
+      id: 'm1', role: 'user', text: 'x', createdAt: 'now',
+      attachments: [{ name: `${'😀'.repeat(160)}.txt`, mediaType: 'text/plain', size: 1, kind: 'text' }]
+    }
+  });
+  expect(calls[0]?.[2]).toMatchObject({ attachments: [{ name: `${'😀'.repeat(155)}….txt` }] });
+});
+
 test.each([
   null, {}, [null], Array(7).fill({ name: 'a.txt', mediaType: 'text/plain', size: 1, kind: 'text' }),
   [{ name: '../secret', mediaType: 'text/plain', size: 1, kind: 'text' }],
+  [{ name: 'C:\\private\\secret.txt', mediaType: 'text/plain', size: 1, kind: 'text' }],
   [{ name: 'bad\\nname', mediaType: 'text/plain', size: 1, kind: 'text' }],
   [{ name: 'a'.repeat(256), mediaType: 'text/plain', size: 1, kind: 'text' }],
   [{ name: 'a.txt', mediaType: '', size: 1, kind: 'text' }],

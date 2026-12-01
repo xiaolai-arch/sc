@@ -18,6 +18,7 @@ import type { ButlerStreamEvent } from '../shared/butler-stream';
 import type { ConversationRunSnapshot } from '../shared/butler-run';
 import {
   isAgentPermissions,
+  attachmentDisplayName,
   normalizePermissions,
   MAX_ATTACHMENTS,
   type AgentPermissions,
@@ -815,7 +816,7 @@ function requireMessageAttachments(value: unknown): MessageAttachment[] {
     if (!isRecord(entry)) throw new Error('消息附件无效。');
     const { name, mediaType, size, kind } = entry;
     if (
-      typeof name !== 'string' || !name.trim() || name.length > 255 ||
+      typeof name !== 'string' || !name.trim() || Array.from(name).length > 255 ||
       /[\u0000-\u001f\u007f/\\]/u.test(name) ||
       typeof mediaType !== 'string' || mediaType.length > 128 ||
       !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;[\x20-\x7e]*)?$/u.test(mediaType) ||
@@ -828,7 +829,7 @@ function requireMessageAttachments(value: unknown): MessageAttachment[] {
     }
     // Only these fields belong in conversation history. Never persist content,
     // local paths, or any other untrusted properties supplied over IPC.
-    return { name: name.slice(0, 160), mediaType, size, kind };
+    return { name: attachmentDisplayName(name), mediaType, size, kind };
   });
 }
 
