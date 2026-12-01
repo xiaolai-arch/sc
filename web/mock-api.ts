@@ -2600,6 +2600,7 @@ export function createMockApi(
         title: input.title?.trim() ? truncateConversationText(input.title, 24) : '新对话',
         kind: input.kind ?? 'chat',
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.model?.trim() ? { model: Array.from(input.model.trim()).slice(0, 120).join('') } : {}),
         ...(input.permissions ? { permissions: { ...input.permissions } } : {}),
         createdAt: timestamp,
         updatedAt: timestamp,

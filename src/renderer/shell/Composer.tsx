@@ -321,7 +321,7 @@ export function Composer({
                 type="button"
                 aria-label="设置本对话模型"
                 onClick={onOpenModelPicker}
-                className="hidden min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-[12px] font-medium text-gray-500 transition-all duration-300 hover:bg-black/[0.04] hover:opacity-80 hover:text-black active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]/30 motion-reduce:transition-none motion-reduce:active:scale-100 dark:text-[#8e8e93] dark:hover:bg-white/[0.06] dark:hover:text-[#f5f5f7] sm:flex"
+                className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-[12px] font-medium text-gray-500 transition-all duration-300 hover:bg-black/[0.04] hover:opacity-80 hover:text-black active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]/30 motion-reduce:transition-none motion-reduce:active:scale-100 dark:text-[#8e8e93] dark:hover:bg-white/[0.06] dark:hover:text-[#f5f5f7]"
               >
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34c759]" />
                 <span className="truncate">{modelLabel}</span>

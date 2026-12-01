@@ -323,6 +323,7 @@ export function ChatPane({
                   onTextChange={onComposerTextChange}
                   onSend={onSend}
                   disabled={typing || loading}
+                  {...(onOpenModelPicker ? { onOpenModelPicker } : {})}
                   attachments={attachments}
                   {...(onAttachmentsChange ? { onAttachmentsChange } : {})}
                   {...(permissions ? { permissions } : {})}

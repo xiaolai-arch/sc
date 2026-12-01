@@ -67,6 +67,8 @@ export type CreateConversationInput = {
   title?: string;
   kind?: ConversationKind;
   workspaceId?: string;
+  /** Optional model chosen for this conversation before its first message. */
+  model?: string;
   /** Permissions to remember with a conversation created from a draft. */
   permissions?: AgentPermissions;
 };

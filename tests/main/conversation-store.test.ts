@@ -181,6 +181,15 @@ test('sorts summaries by updatedAt, newest first', async () => {
   expect(summaries.map((summary) => summary.id)).toEqual([second.id, first.id]);
 });
 
+test('persists a model when creating a conversation', async () => {
+  const dir = await tempDir();
+  const store = new ConversationStore(dir);
+  const created = await store.create({ model: '  draft-model  ' });
+  expect(created.model).toBe('draft-model');
+  expect((await new ConversationStore(dir).get(created.id))?.model).toBe('draft-model');
+  expect((await store.create({ model: ' ' })).model).toBeUndefined();
+});
+
 test('sets and clears the per-conversation model without touching updatedAt', async () => {
   const dir = await tempDir();
   let now = new Date('2026-11-01T09:00:00.000Z');

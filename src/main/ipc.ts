@@ -714,12 +714,17 @@ function requireCreateConversation(value: unknown): CreateConversationInput {
     throw new Error('对话类型无效。');
   }
   const workspaceId = optionalString(input.workspaceId, '项目 ID');
+  const model = optionalString(input.model, '模型');
+  if (model !== undefined && Array.from(model).length > 120) {
+    throw new Error('对话模型过长。');
+  }
   const permissions =
     input.permissions === undefined ? undefined : requirePermissions(input.permissions);
   return {
     ...(title !== undefined ? { title } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(model !== undefined ? { model } : {}),
     ...(permissions !== undefined ? { permissions } : {})
   };
 }

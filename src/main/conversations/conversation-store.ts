@@ -291,6 +291,7 @@ export class ConversationStore {
         title,
         kind: input.kind ?? 'chat',
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.model?.trim() ? { model: Array.from(input.model.trim()).slice(0, 120).join('') } : {}),
         ...(input.permissions ? { permissions: normalizePermissions(input.permissions) } : {}),
         createdAt: timestamp,
         updatedAt: timestamp,

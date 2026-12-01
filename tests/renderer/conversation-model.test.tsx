@@ -21,13 +21,44 @@ async function sendFirstMessage() {
   await screen.findAllByText(/我先按截止时间和精力排/);
 }
 
-test('has no model picker without an active conversation', async () => {
-  setup();
+test('stages a draft model and persists it before the first message', async () => {
+  const api = setup();
+  const create = vi.spyOn(api, 'createConversation');
+  const globalProvider = (await api.getSettings()).provider;
   await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.click(screen.getByRole('button', { name: '设置本对话模型' }));
+  await userEvent.type(screen.getByLabelText('模型'), 'draft-model');
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  expect(await api.listConversations()).toHaveLength(0);
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).toHaveTextContent('draft-model');
+  await sendPrompt('帮我排一下今天的优先级');
+  await screen.findAllByText(/我先按截止时间和精力排/);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'draft-model' }));
+  const summary = (await api.listConversations())[0]!;
+  expect((await api.getConversation(summary.id))?.model).toBe('draft-model');
+  expect((await api.getSettings()).provider).toEqual(globalProvider);
+});
 
-  expect(
-    screen.queryByRole('button', { name: '设置本对话模型' })
-  ).not.toBeInTheDocument();
+test('keeps the draft dialog open when its model is too long', async () => {
+  const api = setup();
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.click(screen.getByRole('button', { name: '设置本对话模型' }));
+  await userEvent.type(screen.getByLabelText('模型'), 'x'.repeat(121));
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('对话模型过长');
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  expect(await api.listConversations()).toHaveLength(0);
+});
+
+test('a new draft resets a staged model without creating a conversation', async () => {
+  const api = setup();
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.click(screen.getByRole('button', { name: '设置本对话模型' }));
+  await userEvent.type(screen.getByLabelText('模型'), 'discard-me');
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await userEvent.click(screen.getByRole('button', { name: '新对话' }));
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).not.toHaveTextContent('discard-me');
+  expect(await api.listConversations()).toHaveLength(0);
 });
 
 test('sets, shows and clears a per-conversation model', async () => {
@@ -114,9 +145,10 @@ test('shows the override only for its own conversation', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
   await userEvent.click(screen.getByRole('button', { name: '新对话' }));
-  expect(
-    screen.queryByRole('button', { name: '设置本对话模型' })
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).not.toHaveTextContent('model-a');
+  await userEvent.click(screen.getByRole('button', { name: '设置本对话模型' }));
+  await userEvent.type(screen.getByLabelText('模型'), 'draft-b');
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
 
   const sidebar = screen.getAllByRole('complementary')[0]!;
   await userEvent.click(

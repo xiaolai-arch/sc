@@ -353,6 +353,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   const [knowledgeFocusTopicId, setKnowledgeFocusTopicId] = useState<string | null>(null);
   const [planFocusId, setPlanFocusId] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [draftModel, setDraftModel] = useState('');
   const [modelSaving, setModelSaving] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [budgetPrompt, setBudgetPrompt] = useState<{ used: number; limit: number } | null>(
@@ -738,6 +739,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       setModelError(null);
       setSidebarOpen(false);
       setSection('chat');
+      setDraftModel('');
       void conversations.select(external.id);
     });
   }, [conversations.externalOpen, conversations.select]);
@@ -849,6 +851,8 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       newConversation?: boolean;
       /** Overrides the chat scope for a newly created conversation. */
       workspaceId?: string | null;
+      /** Model staged for this composer's new conversation. */
+      draftModel?: string;
       /** Files attached to this turn only. */
       attachments?: ChatAttachment[];
     }
@@ -875,6 +879,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       try {
         conversation = await conversations.create({
           ...(creationWorkspaceId ? { workspaceId: creationWorkspaceId } : {}),
+          ...(options.draftModel ? { model: options.draftModel } : {}),
           permissions
         });
       } catch (cause) {
@@ -1020,6 +1025,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     const sent = await runTurn(text, {
       appendUser: true,
       conversation,
+      ...(!conversation && draftModel ? { draftModel } : {}),
       attachments: pendingAttachments
     });
     // Only the turn that went out consumes the files; a failed send keeps them
@@ -1214,7 +1220,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   }
 
   function openModelPicker() {
-    if (!conversations.active) return;
+    if (conversations.selecting) return;
     setModelError(null);
     setModelPickerOpen(true);
   }
@@ -1234,7 +1240,18 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   async function saveConversationModel(model: string) {
     const active = conversations.active;
-    if (!active) return;
+    if (conversations.selecting) return;
+    if (!active) {
+      const trimmed = model.trim();
+      if (Array.from(trimmed).length > 120) {
+        setModelError('对话模型过长。');
+        return;
+      }
+      setDraftModel(trimmed);
+      setModelError(null);
+      setModelPickerOpen(false);
+      return;
+    }
     setModelSaving(true);
     setModelError(null);
     try {
@@ -1352,6 +1369,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   function resetDraftState() {
     conversations.startDraft();
+    setDraftModel('');
     setActionError(null);
     setEditingMessageId(null);
     setComposerText('');
@@ -1363,6 +1381,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   /** Leaves the open conversation but keeps a typed composer draft. */
   function leaveConversation() {
     conversations.startDraft();
+    setDraftModel('');
     setActionError(null);
     setEditingMessageId(null);
     setModelPickerOpen(false);
@@ -1372,6 +1391,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   function selectDaily() {
     guardSettings(() => {
       const alreadyHere = section === 'chat' && chatScope === 'daily';
+      if (chatScope !== 'daily') setDraftModel('');
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(null);
@@ -1390,6 +1410,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   function selectUnfiled() {
     guardSettings(() => {
+      if (chatScope !== 'unfiled') setDraftModel('');
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(null);
@@ -1402,6 +1423,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   function selectWorkspace(id: string) {
     guardSettings(() => {
+      if (chatScope !== 'workspace' || projectId !== id) setDraftModel('');
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(id);
@@ -1537,6 +1559,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       // Opening a conversation never stops a turn: the answer keeps streaming
       // in the background and is already visible when the user comes back.
       conversationRuns.clearSettled(id);
+      setDraftModel('');
       setActionError(null);
       setEditingMessageId(null);
       setComposerText('');
@@ -1719,7 +1742,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   const bannerError = actionError ?? conversations.error ?? error;
   const displayModel =
-    conversations.active?.model?.trim() || globalModelLabel || '模板计划';
+    (conversations.active ? conversations.active.model?.trim() : draftModel) || globalModelLabel || '模板计划';
 
   return (
     <div className="flex h-screen flex-col bg-[#f5f5f7] dark:bg-[#0f0f10]">
@@ -1854,7 +1877,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
               onAttachmentsChange={setPendingAttachments}
               permissions={permissions}
               onPermissionsChange={changePermissions}
-              {...(conversations.active ? { onOpenModelPicker: openModelPicker } : {})}
+              {...(!conversations.selecting ? { onOpenModelPicker: openModelPicker } : {})}
             />
           ) : null}
 
@@ -2395,7 +2418,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       <ModelPickerDialog
         open={modelPickerOpen}
         globalModel={globalModelLabel}
-        initialModel={conversations.active?.model ?? ''}
+        initialModel={conversations.active ? conversations.active.model ?? '' : draftModel}
         options={cliModelCatalog?.options ?? []}
         saving={modelSaving}
         error={modelError}
