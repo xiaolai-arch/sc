@@ -137,6 +137,7 @@ test('a stored message with a failed read requires an explicit copy confirmation
   expect(screen.queryByRole('button', { name: '恢复到原对话' })).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '重新核对原消息' }));
   await screen.findByText(/原消息已保存，但本次没有启动回复/);
+  expect(screen.queryByText('无法确认消息是否已保存，请先检查原对话再恢复重试。')).not.toBeInTheDocument();
   expect(append).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole('button', { name: '恢复到原项目新草稿' }));
   expect(screen.getByRole('button', { name: '确认另存，发送可能重复' })).toBeInTheDocument();
@@ -150,6 +151,27 @@ test('a stored message with a failed read requires an explicit copy confirmation
   await waitFor(() => expect(append).toHaveBeenCalledTimes(2));
   const records = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
   expect(records.flatMap((item) => item?.messages ?? []).filter((item) => item.text === 'saved but uncertain')).toHaveLength(2);
+});
+
+test('a successful recheck preserves a newer unrelated action error', async () => {
+  const api = setup();
+  await ready();
+  const original = api.appendConversationMessage.bind(api);
+  vi.spyOn(api, 'appendConversationMessage').mockImplementationOnce(async (id, message) => {
+    await original(id, message);
+    vi.spyOn(api, 'getConversation').mockRejectedValueOnce(new Error('read failed'));
+    throw new Error('reply lost');
+  });
+  await attach();
+  await send('uncertain original');
+  await screen.findByText(/无法确认上一条消息是否已保存/);
+  await userEvent.click(screen.getByRole('button', { name: '新对话' }));
+  vi.spyOn(api, 'createConversation').mockRejectedValueOnce(new Error('独立的创建错误'));
+  await send('other failure');
+  await screen.findByText('独立的创建错误');
+  await userEvent.click(screen.getByRole('button', { name: '重新核对原消息' }));
+  await screen.findByText(/原消息已保存，但本次没有启动回复/);
+  expect(screen.getByText('独立的创建错误')).toBeInTheDocument();
 });
 
 test('a copied uncertain message keeps its original verification target if creating the copy fails', async () => {

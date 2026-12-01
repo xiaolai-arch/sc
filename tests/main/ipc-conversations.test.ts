@@ -138,6 +138,52 @@ test('routes conversation channels and validates payloads', async () => {
   ]);
 });
 
+test('accepts bounded attachment metadata but never forwards attachment content or paths', async () => {
+  const { api, calls } = fakeApi();
+  const handlers = createIpcHandlers(api);
+  await handlers.appendConversationMessage({
+    conversationId: 'c1',
+    message: {
+      id: 'm1', role: 'user', text: 'see files', createdAt: 'now',
+      attachments: [
+        { name: 'notes.txt', mediaType: 'text/plain', size: 42, kind: 'text', data: 'private text', path: '/private/notes.txt' },
+        { name: 'image.png', mediaType: 'image/png', size: 7, kind: 'image', data: 'private image' }
+      ]
+    }
+  });
+  expect(calls).toEqual([['append', 'c1', {
+    id: 'm1', role: 'user', text: 'see files', createdAt: 'now',
+    attachments: [
+      { name: 'notes.txt', mediaType: 'text/plain', size: 42, kind: 'text' },
+      { name: 'image.png', mediaType: 'image/png', size: 7, kind: 'image' }
+    ]
+  }]]);
+});
+
+test.each([
+  null, {}, [null], Array(7).fill({ name: 'a.txt', mediaType: 'text/plain', size: 1, kind: 'text' }),
+  [{ name: '../secret', mediaType: 'text/plain', size: 1, kind: 'text' }],
+  [{ name: 'bad\\nname', mediaType: 'text/plain', size: 1, kind: 'text' }],
+  [{ name: 'a'.repeat(256), mediaType: 'text/plain', size: 1, kind: 'text' }],
+  [{ name: 'a.txt', mediaType: '', size: 1, kind: 'text' }],
+  [{ name: 'a.txt', mediaType: 'not-a-mime-type', size: 1, kind: 'text' }],
+  [{ name: 'a.png', mediaType: 'image/svg+xml', size: 1, kind: 'image' }],
+  [{ name: 'a.txt', mediaType: 'x'.repeat(129), size: 1, kind: 'text' }],
+  [{ name: 'a.txt', mediaType: 'text/plain', size: -1, kind: 'text' }],
+  [{ name: 'a.txt', mediaType: 'text/plain', size: 1.5, kind: 'text' }],
+  [{ name: 'a.txt', mediaType: 'text/plain', size: 524289, kind: 'text' }],
+  [{ name: 'a.png', mediaType: 'image/png', size: 8388609, kind: 'image' }],
+  [{ name: 'a.txt', mediaType: 'text/plain', size: 1, kind: 'other' }]
+])('rejects invalid attachment metadata without appending: %j', async (attachments) => {
+  const { api, calls } = fakeApi();
+  const handlers = createIpcHandlers(api);
+  await expect(handlers.appendConversationMessage({
+    conversationId: 'c1',
+    message: { id: 'm1', role: 'user', text: 'x', createdAt: 'now', attachments }
+  })).rejects.toThrow(/消息附件/);
+  expect(calls).toEqual([]);
+});
+
 test('rejects malformed conversation payloads', async () => {
   const { api } = fakeApi();
   const handlers = createIpcHandlers(api);

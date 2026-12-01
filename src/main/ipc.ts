@@ -19,9 +19,11 @@ import type { ConversationRunSnapshot } from '../shared/butler-run';
 import {
   isAgentPermissions,
   normalizePermissions,
+  MAX_ATTACHMENTS,
   type AgentPermissions,
   type AttachmentKind,
-  type ChatAttachment
+  type ChatAttachment,
+  type MessageAttachment
 } from '../shared/attachments';
 import type {
   ConversationMessage,
@@ -805,6 +807,31 @@ function requireConversationSearch(value: unknown): string {
   return value;
 }
 
+function requireMessageAttachments(value: unknown): MessageAttachment[] {
+  if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS) {
+    throw new Error('消息附件无效。');
+  }
+  return value.map((entry: unknown) => {
+    if (!isRecord(entry)) throw new Error('消息附件无效。');
+    const { name, mediaType, size, kind } = entry;
+    if (
+      typeof name !== 'string' || !name.trim() || name.length > 255 ||
+      /[\u0000-\u001f\u007f/\\]/u.test(name) ||
+      typeof mediaType !== 'string' || mediaType.length > 128 ||
+      !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;[\x20-\x7e]*)?$/u.test(mediaType) ||
+      typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 ||
+      (kind !== 'image' && kind !== 'text') ||
+      (kind === 'image' && !['image/png', 'image/jpeg', 'image/webp'].includes(mediaType)) ||
+      size > (kind === 'image' ? 8 * 1024 * 1024 : 512 * 1024)
+    ) {
+      throw new Error('消息附件元数据无效。');
+    }
+    // Only these fields belong in conversation history. Never persist content,
+    // local paths, or any other untrusted properties supplied over IPC.
+    return { name: name.slice(0, 160), mediaType, size, kind };
+  });
+}
+
 function requireConversationMessage(value: unknown): ConversationMessage {
   const input = requireObject(value, '对话消息');
   const id = requireString(input.id, '消息 ID');
@@ -815,6 +842,9 @@ function requireConversationMessage(value: unknown): ConversationMessage {
     throw new Error('消息内容无效。');
   }
   const createdAt = requireString(input.createdAt, '消息时间');
+  const attachments = input.attachments === undefined
+    ? undefined
+    : requireMessageAttachments(input.attachments);
   const steps = Array.isArray(input.steps)
     ? (input.steps as ConversationMessage['steps'])
     : undefined;
@@ -836,6 +866,7 @@ function requireConversationMessage(value: unknown): ConversationMessage {
     text: input.text,
     createdAt,
     ...(steps ? { steps } : {}),
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
     ...(source ? { source } : {}),
     ...(trigger ? { trigger } : {})
   };

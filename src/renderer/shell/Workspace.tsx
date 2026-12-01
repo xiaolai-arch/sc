@@ -129,6 +129,7 @@ function messageAttachmentsOf(attachments: ChatAttachment[]): MessageAttachment[
  * browser profile. Storage failures degrade to "offer again next launch".
  */
 const QUIZ_OFFER_DATE_KEY = 'asaki:today-quiz-offer-date';
+const UNCERTAIN_SEND_ERROR = '无法确认消息是否已保存，请先检查原对话再恢复重试。';
 
 function readQuizOfferDate(): string | null {
   try {
@@ -408,6 +409,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   tasksRef.current = tasks;
   const [traceById, setTraceById] = useState<Record<string, ChatTraceItem[]>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const uncertainErrorMessageIdRef = useRef<string | null>(null);
   const [canRetryTurn, setCanRetryTurn] = useState(false);
   const [modelLabel, setModelLabel] = useState('模板计划');
   const [provider, setProvider] = useState<ProviderConfig | null>(null);
@@ -976,7 +978,10 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
           stored = latest.messages.some((message) => message.id === userMessage.id);
         } catch {
           options.onUncertainAppend?.(conversation.id, userMessage.id);
-          if (mountedRef.current) setActionError('无法确认消息是否已保存，请先检查原对话再恢复重试。');
+          if (mountedRef.current) {
+            uncertainErrorMessageIdRef.current = userMessage.id;
+            setActionError(UNCERTAIN_SEND_ERROR);
+          }
           return false;
         }
         if (!stored) {
@@ -1519,6 +1524,10 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       const conversation = await window.studyCoach?.getConversation(failed.verificationConversationId);
       if (!conversation) throw new Error('原对话不存在');
       const saved = conversation.messages.some((message) => message.id === failed.messageId);
+      if (uncertainErrorMessageIdRef.current === failed.messageId) {
+        uncertainErrorMessageIdRef.current = null;
+        setActionError((current) => current === UNCERTAIN_SEND_ERROR ? null : current);
+      }
       setFailedSubmissions((items) => items.map((item) => item === failed
         ? { ...item, verification: saved ? 'saved' : 'absent' }
         : item));
@@ -1994,8 +2003,8 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       {failedSubmission ? (
         <div role="status" className="shrink-0 bg-amber-100 px-4 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
           <p>{failedSubmission.verification === 'saved' ? '原消息已保存，再次发送会重复。' : failedSubmission.uncertain ? '无法确认上一条消息是否已保存，请先检查原对话以免重复发送。' : '上一条消息未发送，请恢复到原对话后重试。'} 文字和 {failedSubmission.attachments.length} 个附件暂存于当前窗口，关闭后将丢失。待处理 {failedSubmissions.length} 项。</p>
-          <p className="break-words">{failedSubmission.text}</p>
-          {failedSubmission.attachments.length > 0 ? <p>附件：{failedSubmission.attachments.map((item) => item.name).join('、')}</p> : null}
+          <p tabIndex={0} aria-label="待恢复的消息内容" className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words">{failedSubmission.text}</p>
+          {failedSubmission.attachments.length > 0 ? <p tabIndex={0} className="max-h-12 overflow-y-auto break-words">附件：{failedSubmission.attachments.map((item) => item.name).join('、')}</p> : null}
           {recoveryNotice ? <p>{recoveryNotice}</p> : null}
           {failedSubmission.uncertain ? (
             <button type="button" onClick={() => void checkFailedSubmission()} disabled={checkingRecovery} className="mr-3 font-medium underline disabled:opacity-40">{checkingRecovery ? '正在核对…' : '重新核对原消息'}</button>
