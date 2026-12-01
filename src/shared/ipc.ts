@@ -59,7 +59,10 @@ export type AppNavigationTarget = 'review' | 'settings';
 export interface Bootstrap {
   needsOnboarding: boolean;
   today: string;
+  /** Whether the selected provider is ready for chat (local CLI needs no API key). */
   hasApiKey: boolean;
+  /** Actual stored API key status, independent of the selected provider. */
+  storedApiKey?: boolean;
 }
 
 /** One persisted review entry, as written by `submitReview`. */

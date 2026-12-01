@@ -79,11 +79,14 @@ test('bootstrap and api key status work end to end', async () => {
   expect(await context.api.getBootstrap()).toEqual({
     needsOnboarding: true,
     today: '2026-10-31',
-    hasApiKey: true
+    hasApiKey: true,
+    storedApiKey: false
   });
 
   await context.api.setApiKey('sk-test-context');
-  expect((await context.api.getBootstrap()).hasApiKey).toBe(true);
+  expect(await context.api.getBootstrap()).toMatchObject({ hasApiKey: true, storedApiKey: true });
+  await context.api.setApiKey('');
+  expect(await context.api.getBootstrap()).toMatchObject({ hasApiKey: true, storedApiKey: false });
   expect(JSON.stringify(await context.api.getSettings())).not.toContain('sk-test-context');
 });
 

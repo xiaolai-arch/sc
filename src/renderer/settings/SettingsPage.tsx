@@ -203,9 +203,6 @@ export function SettingsPage({
   // the common local-CLI case stays uncluttered, but opens for an API provider.
   const [apiAdvancedOpen, setApiAdvancedOpen] = useState(false);
 
-  useEffect(() => {
-    setKeyConfigured(hasApiKey);
-  }, [hasApiKey]);
   const [sessions, setSessions] = useState('4');
   const [tokens, setTokens] = useState('200000');
   const [inputPrice, setInputPrice] = useState('0');
@@ -350,7 +347,20 @@ export function SettingsPage({
               return null;
             })
           : Promise.resolve(null);
-      const [value, usageSummary] = await Promise.all([api.getSettings(), usagePromise]);
+      const [value, usageSummary, bootstrap] = await Promise.all([
+        api.getSettings(),
+        usagePromise,
+        typeof api.getBootstrap === 'function'
+          ? api.getBootstrap().catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      // Older bridges do not report the actual secret status for local CLI.
+      setKeyConfigured(
+        bootstrap?.storedApiKey ??
+          (typeof api.getBootstrap === 'function' || value.provider.kind === 'local-cli'
+            ? null
+            : hasApiKey)
+      );
       setSavedProvider(value.provider);
       setKind(value.provider.kind);
       // An API user must land on the credentials they configured, not on a
@@ -436,6 +446,7 @@ export function SettingsPage({
 
   function updateKind(next: ProviderConfig['kind']) {
     if (next === kind) return;
+    setApiKey('');
     setKind(next);
     if (next === 'ollama') {
       setBaseURL('http://127.0.0.1:11434/v1');
@@ -449,6 +460,7 @@ export function SettingsPage({
 
   function changeCliAgent(next: LocalCliAgent) {
     if (next === cliAgent) return;
+    setApiKey('');
     setCliAgent(next);
     setCliCommand(next);
     setCliNativeTools(false);
@@ -624,6 +636,7 @@ export function SettingsPage({
       // Re-read the persisted endpoint before allowing a retry, or an old key
       // could otherwise be sent to a different endpoint on that retry.
       setKeyConfigured(null);
+      setApiKey('');
       try {
         const current = await api.getSettings();
         setSavedProvider(current.provider);
@@ -1375,7 +1388,10 @@ export function SettingsPage({
                       <Input
                         id="settings-base-url"
                         value={baseURL}
-                        onChange={(event) => setBaseURL(event.target.value)}
+                        onChange={(event) => {
+                          setApiKey('');
+                          setBaseURL(event.target.value);
+                        }}
                         placeholder="https://api.example.com/v1"
                       />
                     </div>
@@ -1404,7 +1420,7 @@ export function SettingsPage({
                       />
                       {endpointWillChange ? (
                         <p className="mt-2 text-sm text-[#b25000] dark:text-[#ffa657]">
-                          保存时会清除旧端点的密钥，避免发送给新端点；留空则新端点没有密钥。
+                          保存时会清除旧端点的密钥，避免发送给新端点；留空则新端点没有密钥。修改提供商或 Base URL 时，未保存的密钥输入会清空。
                         </p>
                       ) : null}
                       <p className="mt-2 text-sm text-gray-500 dark:text-[#a1a1a6]">
@@ -1412,13 +1428,13 @@ export function SettingsPage({
                           ? '原型模式下，API Key 只保存在当前页面内存，刷新页面即清空。'
                           : 'API Key 通过系统钥匙串加密保存（Electron safeStorage），不会写入 vault、日志或测试快照；对话时只发送给当前选择的模型服务。'}
                       </p>
-                      {keyConfigured ? (
+                      {keyConfigured !== false ? (
                         <div className="mt-2 flex items-center gap-2">
                           <Button
                             type="button"
                             variant="danger"
                             size="sm"
-                            disabled={clearingKey || saving || saveRecoveryRequired}
+                            disabled={clearingKey || saving}
                             onClick={() => void clearApiKey()}
                           >
                             {clearingKey

@@ -955,7 +955,8 @@ export function createMockApi(
         needsOnboarding: !state.onboarded,
         today: today(),
         hasApiKey:
-          state.settings.provider.kind === 'local-cli' ? true : apiKey !== null
+          state.settings.provider.kind === 'local-cli' ? true : apiKey !== null,
+        storedApiKey: apiKey !== null
       };
     },
 

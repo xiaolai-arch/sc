@@ -91,9 +91,116 @@ test('reports an uncertain key after its write fails and retries on the saved pr
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('密钥可能已被清除或保存');
   expect(screen.getByText('状态未知')).toBeInTheDocument();
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+  await userEvent.type(screen.getByLabelText('API Key'), 'example-key');
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
   await waitFor(() => expect(setApiKey).toHaveBeenCalledTimes(2));
   expect(await screen.findByRole('status')).toHaveTextContent('已保存');
+});
+
+test('does not reuse a failed key write after changing to another endpoint', async () => {
+  let provider = { kind: 'openai-compatible', baseURL: 'https://a.example/v1', model: 'model' };
+  const setApiKey = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('after write')).mockResolvedValue(undefined);
+  window.studyCoach = {
+    getSettings: vi.fn(async () => ({ ...settings, provider })),
+    updateSettings: vi.fn(async (patch) => { provider = patch.provider; return { ...settings, provider }; }),
+    setApiKey
+  } as never;
+  render(<SettingsPage onClose={() => {}} />);
+  await screen.findByLabelText('API Key');
+  await userEvent.clear(screen.getByLabelText('Base URL'));
+  await userEvent.type(screen.getByLabelText('Base URL'), 'https://b.example/v1');
+  await userEvent.type(screen.getByLabelText('API Key'), 'key-for-b');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('密钥可能已被清除或保存');
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+  await userEvent.clear(screen.getByLabelText('Base URL'));
+  await userEvent.type(screen.getByLabelText('Base URL'), 'https://c.example/v1');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(setApiKey).toHaveBeenCalledTimes(3));
+  expect(setApiKey).toHaveBeenLastCalledWith('');
+  expect(setApiKey.mock.calls.filter(([key]) => key === 'key-for-b')).toHaveLength(1);
+});
+
+test('discards an entered key whenever its endpoint changes', async () => {
+  const setApiKey = vi.fn().mockResolvedValue(undefined);
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue({ ...settings, provider: { kind: 'openai-compatible', baseURL: 'https://a.example/v1', model: 'model' } }),
+    updateSettings: vi.fn().mockResolvedValue(settings),
+    setApiKey
+  } as never;
+  render(<SettingsPage onClose={() => {}} />);
+  await screen.findByLabelText('API Key');
+  await userEvent.type(screen.getByLabelText('API Key'), 'key-for-a');
+  await userEvent.clear(screen.getByLabelText('Base URL'));
+  await userEvent.type(screen.getByLabelText('Base URL'), 'https://b.example/v1');
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(setApiKey).toHaveBeenCalledWith(''));
+  expect(setApiKey).not.toHaveBeenCalledWith('key-for-a');
+  await userEvent.type(screen.getByLabelText('API Key'), 'key-for-b');
+  await pickOption('提供商', 'Anthropic');
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+});
+
+test.each(['before', 'after'])('allows clearing an unknown key after %s a failed write', async (failurePoint) => {
+  let stored = 'previous-key';
+  const setApiKey = vi.fn(async (key: string) => {
+    if (setApiKey.mock.calls.length === 1) {
+      if (failurePoint === 'after') stored = key;
+      throw new Error('write failed');
+    }
+    stored = key;
+  });
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(settings),
+    updateSettings: vi.fn().mockResolvedValue(settings),
+    setApiKey
+  } as never;
+  render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('API Key');
+  await userEvent.type(screen.getByLabelText('API Key'), 'new-key');
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(await screen.findByText('状态未知')).toBeInTheDocument();
+  expect(screen.getByLabelText('API Key')).toHaveValue('');
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  await waitFor(() => expect(stored).toBe(''));
+  expect(screen.getByText('未配置')).toBeInTheDocument();
+});
+
+test('keeps the clear action available when a clear fails', async () => {
+  const setApiKey = vi.fn().mockRejectedValueOnce(new Error('failed')).mockResolvedValue(undefined);
+  window.studyCoach = { getSettings: vi.fn().mockResolvedValue(settings), updateSettings: vi.fn(), setApiKey } as never;
+  render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('API Key');
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  expect(await screen.findByText('状态未知')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  await waitFor(() => expect(setApiKey).toHaveBeenCalledTimes(2));
+  expect(screen.getByText('未配置')).toBeInTheDocument();
+});
+
+test('reads real stored key status after reopening from local CLI', async () => {
+  const localSettings = { ...settings, provider: { kind: 'local-cli', agent: 'codex', command: 'codex' } };
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(localSettings),
+    getBootstrap: vi.fn().mockResolvedValue({ hasApiKey: true, storedApiKey: false }),
+    updateSettings: vi.fn(), setApiKey: vi.fn()
+  } as never;
+  const page = render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('CLI agent');
+  await userEvent.click(screen.getByText(/高级：接入方式与 API 凭据/));
+  await pickOption('提供商', 'Anthropic');
+  expect(screen.getByText('未配置')).toBeInTheDocument();
+  page.unmount();
+  render(<SettingsPage onClose={() => {}} hasApiKey />);
+  await screen.findByLabelText('CLI agent');
+  await userEvent.click(screen.getByText(/高级：接入方式与 API 凭据/));
+  await pickOption('提供商', 'Anthropic');
+  expect(screen.getByText('未配置')).toBeInTheDocument();
 });
 
 test('blocks retry if the persisted provider cannot be reconciled', async () => {
@@ -106,6 +213,10 @@ test('blocks retry if the persisted provider cannot be reconciled', async () => 
   await screen.findByLabelText('模型名称');
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('无法核对当前设置');
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: '清除已保存的密钥' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认清除' }));
+  expect(window.studyCoach!.setApiKey).toHaveBeenCalledWith('');
   expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
 });
 

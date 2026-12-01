@@ -965,14 +965,13 @@ export async function createAppContext(options: CreateAppContextOptions): Promis
   const api: StudyCoachApi = {
     async getBootstrap() {
       const snapshot = await state.read();
-      const hasApiKey =
-        snapshot.settings.provider.kind === 'local-cli'
-          ? true
-          : await secrets.hasApiKey();
+      const storedApiKey = await secrets.hasApiKey();
+      const hasApiKey = snapshot.settings.provider.kind === 'local-cli' || storedApiKey;
       return {
         needsOnboarding: !snapshot.onboarded,
         today: today(),
-        hasApiKey
+        hasApiKey,
+        storedApiKey
       };
     },
 
