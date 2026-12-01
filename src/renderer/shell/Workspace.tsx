@@ -370,8 +370,21 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     projectId: string | null;
     model: string;
     uncertain: boolean;
+    messageId: string | null;
+    verificationConversationId: string | null;
+    verification: 'unchecked' | 'saved' | 'absent';
   }>>([]);
   const failedSubmission = failedSubmissions[0] ?? null;
+  const recoveredDraftRef = useRef<(typeof failedSubmissions)[number] | null>(null);
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const pendingAttachmentsRef = useRef(pendingAttachments);
+  pendingAttachmentsRef.current = pendingAttachments;
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const [checkingRecovery, setCheckingRecovery] = useState(false);
+  const [confirmRecoveryCopy, setConfirmRecoveryCopy] = useState(false);
+  const [confirmRecoveryDiscard, setConfirmRecoveryDiscard] = useState(false);
+  const [copiedUncertainDraft, setCopiedUncertainDraft] = useState(false);
   const pendingRecoveryRef = useRef<{ id: string | null; target: number } | null>(null);
   const [modelSaving, setModelSaving] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
@@ -426,21 +439,36 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   const syncedConversationIdRef = useRef<string | null>(null);
   useEffect(() => {
     const id = conversations.active?.id ?? null;
-    if (syncedConversationIdRef.current === id) return;
+    const recovery = pendingRecoveryRef.current;
+    if (syncedConversationIdRef.current === id && !(recovery && recovery.id === id && recovery.target === conversationTargetRef.current)) return;
     syncedConversationIdRef.current = id;
     setPermissions(conversations.active?.permissions ?? DEFAULT_AGENT_PERMISSIONS);
-    const recovery = pendingRecoveryRef.current;
     if (recovery && recovery.target === conversationTargetRef.current && recovery.id === id && failedSubmission) {
       pendingRecoveryRef.current = null;
       // The user can type while a conversation is loading. Never overwrite it.
       if (composerText.trim() || pendingAttachments.length) return;
       setComposerText(failedSubmission.text);
       setPendingAttachments(failedSubmission.attachments);
+      recoveredDraftRef.current = failedSubmission;
+      setCopiedUncertainDraft(failedSubmission.uncertain);
       setFailedSubmissions((current) => current.slice(1));
       return;
     }
     setPendingAttachments([]);
   }, [conversations.active, failedSubmission, composerText, pendingAttachments]);
+
+  useEffect(() => {
+    const recovery = pendingRecoveryRef.current;
+    if (!recovery || conversations.selecting || recovery.id === null) return;
+    if (recovery.target !== conversationTargetRef.current) {
+      pendingRecoveryRef.current = null;
+      return;
+    }
+    if (conversations.active?.id !== recovery.id) {
+      pendingRecoveryRef.current = null;
+      setRecoveryNotice('原对话不存在或无法读取；内容仍在队列中，可重试或恢复到原项目的新草稿。');
+    }
+  }, [conversations.active, conversations.selecting]);
 
   // Pick up turns the main process saved before it quit; they show as
   // interrupted instead of a spinner that can never finish.
@@ -761,6 +789,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     const external = conversations.externalOpen;
     if (!external) return;
     guardSettings(() => {
+      parkRecoveredDraft();
       setActionError(null);
       setEditingMessageId(null);
       setComposerText('');
@@ -887,7 +916,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       budgetConfirmed?: boolean;
       shouldSelectCreated?: () => boolean;
       onCreated?: (conversation: Conversation) => void;
-      onUncertainAppend?: () => void;
+      onUncertainAppend?: (conversationId: string, messageId: string) => void;
       /** Files attached to this turn only. */
       attachments?: ChatAttachment[];
     }
@@ -943,9 +972,10 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
         let stored = false;
         try {
           const latest = await window.studyCoach?.getConversation(conversation.id);
-          stored = latest?.messages.some((message) => message.id === userMessage.id) ?? false;
+          if (!latest) throw new Error('对话不可读取');
+          stored = latest.messages.some((message) => message.id === userMessage.id);
         } catch {
-          options.onUncertainAppend?.();
+          options.onUncertainAppend?.(conversation.id, userMessage.id);
           if (mountedRef.current) setActionError('无法确认消息是否已保存，请先检查原对话再恢复重试。');
           return false;
         }
@@ -1057,19 +1087,34 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     setSubmitting(true);
     const target = conversationTargetRef.current;
     const conversation = conversations.active;
+    const recoveredDraft = recoveredDraftRef.current;
+    recoveredDraftRef.current = null;
+    const originalWorkspace = conversation?.workspaceId;
+    const originalScope: ChatScope = !conversation ? chatScope
+      : originalWorkspace && originalWorkspace !== DAILY_WORKSPACE_ID ? 'workspace'
+      : originalWorkspace === DAILY_WORKSPACE_ID || conversation.kind === 'check-in' ? 'daily'
+      : 'unfiled';
     const snapshot = {
       text, attachments: pendingAttachments, conversationId: conversation?.id ?? null,
-      scope: chatScope, projectId, model: draftModel, uncertain: false
+      scope: originalScope, projectId: originalScope === 'workspace' ? (originalWorkspace ?? projectId) : null,
+      model: conversation?.model ?? draftModel,
+      uncertain: recoveredDraft?.uncertain ?? false,
+      messageId: recoveredDraft?.messageId ?? null,
+      verificationConversationId: recoveredDraft?.verificationConversationId ?? null,
+      verification: recoveredDraft?.verification ?? 'unchecked' as const
     };
     attachmentGenerationRef.current += 1;
     setPendingAttachments([]);
     let sent = false;
+    let budgetRestored = false;
     try {
       if (!(await confirmBudget())) {
         if (target === conversationTargetRef.current) {
           setComposerText((current) => current.trim() ? `${text}\n${current}` : text);
           setPendingAttachments(snapshot.attachments);
+          recoveredDraftRef.current = recoveredDraft;
           sent = true; // Cancellation was restored to the same draft.
+          budgetRestored = true;
         }
         return true;
       }
@@ -1095,7 +1140,12 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
         budgetConfirmed: true,
         shouldSelectCreated: () => target === conversationTargetRef.current,
         onCreated: (created) => { snapshot.conversationId = created.id; },
-        onUncertainAppend: () => { snapshot.uncertain = true; },
+        onUncertainAppend: (conversationId, messageId) => {
+          snapshot.uncertain = true;
+          snapshot.messageId = messageId;
+          snapshot.verificationConversationId = conversationId;
+          snapshot.verification = 'unchecked';
+        },
         attachments: snapshot.attachments
       });
       return true;
@@ -1106,6 +1156,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       submittingRef.current = false;
       if (mountedRef.current) {
         setSubmitting(false);
+        if (!budgetRestored) setCopiedUncertainDraft(false);
         if (!sent) setFailedSubmissions((current) => [...current, snapshot]);
       }
     }
@@ -1284,6 +1335,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     }
     conversationRuns.clearConversation(id);
     if (conversations.active?.id === id) {
+      parkRecoveredDraft();
       setEditingMessageId(null);
       setComposerText('');
       setModelPickerOpen(false);
@@ -1444,9 +1496,47 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     guardSettings(() => applySection(next));
   }
 
-  function restoreFailedSubmission() {
-    if (!failedSubmission || composerText.trim() || pendingAttachments.length || conversations.selecting || submitting) return;
+  function parkRecoveredDraft() {
+    const recovered = recoveredDraftRef.current;
+    if (!recovered) return;
+    recoveredDraftRef.current = null;
+    const text = composerTextRef.current;
+    const attachments = pendingAttachmentsRef.current;
+    if (text.trim() || attachments.length) {
+      setFailedSubmissions((items) => [...items, { ...recovered, text, attachments }]);
+    }
+    setComposerText('');
+    setPendingAttachments([]);
+    setCopiedUncertainDraft(false);
+  }
+
+  async function checkFailedSubmission() {
     const failed = failedSubmission;
+    if (!failed?.uncertain || !failed.verificationConversationId || !failed.messageId || checkingRecovery) return;
+    setCheckingRecovery(true);
+    setRecoveryNotice(null);
+    try {
+      const conversation = await window.studyCoach?.getConversation(failed.verificationConversationId);
+      if (!conversation) throw new Error('原对话不存在');
+      const saved = conversation.messages.some((message) => message.id === failed.messageId);
+      setFailedSubmissions((items) => items.map((item) => item === failed
+        ? { ...item, verification: saved ? 'saved' : 'absent' }
+        : item));
+      setRecoveryNotice(saved
+        ? '原消息已保存，但本次没有启动回复。请勿再次发送相同消息。'
+        : '目前未找到原消息，但无法排除迟到的写入；另存并发送仍可能重复。');
+    } catch {
+      setRecoveryNotice('无法核对原对话，内容仍在队列中；请稍后重试，或明确确认风险后另存草稿。');
+    } finally {
+      setCheckingRecovery(false);
+    }
+  }
+
+  function restoreFailedSubmission(asNewDraft = false) {
+    if (!failedSubmission || composerText.trim() || pendingAttachments.length || conversations.selecting || submitting || checkingRecovery) return;
+    const failed = failedSubmission;
+    // An uncertain result must never silently become a fresh message.
+    if (failed.uncertain && (!asNewDraft || !confirmRecoveryCopy)) return;
     conversationTargetRef.current += 1;
     attachmentGenerationRef.current += 1;
     setSection('chat');
@@ -1454,20 +1544,28 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
     setProjectId(failed.projectId);
     setDraftModel(failed.model);
     setActionError(null);
+    setRecoveryNotice(null);
+    setConfirmRecoveryCopy(false);
+    setConfirmRecoveryDiscard(false);
     setEditingMessageId(null);
-    if ((conversations.active?.id ?? null) === failed.conversationId) {
+    const id = asNewDraft ? null : failed.conversationId;
+    if ((conversations.active?.id ?? null) === id) {
       setComposerText(failed.text);
       setPendingAttachments(failed.attachments);
+      recoveredDraftRef.current = failed;
+      setCopiedUncertainDraft(failed.uncertain);
       setFailedSubmissions((current) => current.slice(1));
       return;
     }
-    pendingRecoveryRef.current = { id: failed.conversationId, target: conversationTargetRef.current };
-    if (failed.conversationId) void conversations.select(failed.conversationId);
+    pendingRecoveryRef.current = { id, target: conversationTargetRef.current };
+    if (id) void conversations.select(id);
     else conversations.startDraft();
   }
 
   function resetDraftState() {
+    parkRecoveredDraft();
     conversationTargetRef.current += 1;
+    setCopiedUncertainDraft(false);
     setPendingAttachments([]);
     conversations.startDraft();
     setDraftModel('');
@@ -1481,6 +1579,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   /** Leaves the open conversation but keeps a typed composer draft. */
   function leaveConversation() {
+    parkRecoveredDraft();
     conversationTargetRef.current += 1;
     setPendingAttachments([]);
     conversations.startDraft();
@@ -1664,6 +1763,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       // Opening a conversation never stops a turn: the answer keeps streaming
       // in the background and is already visible when the user comes back.
       conversationRuns.clearSettled(id);
+      parkRecoveredDraft();
       conversationTargetRef.current += 1;
       setPendingAttachments([]);
       setDraftModel('');
@@ -1886,12 +1986,45 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
         </div>
       ) : null}
 
+      {copiedUncertainDraft ? (
+        <div role="status" className="shrink-0 bg-amber-100 px-4 py-2 text-sm text-amber-950">
+          此草稿是可能已保存消息的副本；发送会新建消息，可能重复。
+        </div>
+      ) : null}
       {failedSubmission ? (
         <div role="status" className="shrink-0 bg-amber-100 px-4 py-2 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
-          <p>{failedSubmission.uncertain ? '无法确认上一条消息是否已保存，请先检查原对话以免重复发送。' : '上一条消息未发送，请恢复到原对话后重试。'} 文字和 {failedSubmission.attachments.length} 个附件暂存于当前窗口，关闭后将丢失。</p>
+          <p>{failedSubmission.verification === 'saved' ? '原消息已保存，再次发送会重复。' : failedSubmission.uncertain ? '无法确认上一条消息是否已保存，请先检查原对话以免重复发送。' : '上一条消息未发送，请恢复到原对话后重试。'} 文字和 {failedSubmission.attachments.length} 个附件暂存于当前窗口，关闭后将丢失。待处理 {failedSubmissions.length} 项。</p>
           <p className="break-words">{failedSubmission.text}</p>
           {failedSubmission.attachments.length > 0 ? <p>附件：{failedSubmission.attachments.map((item) => item.name).join('、')}</p> : null}
-          <button type="button" onClick={restoreFailedSubmission} disabled={Boolean(composerText.trim() || pendingAttachments.length || conversations.selecting || submitting)} className="font-medium underline disabled:opacity-40">恢复到原对话</button>
+          {recoveryNotice ? <p>{recoveryNotice}</p> : null}
+          {failedSubmission.uncertain ? (
+            <button type="button" onClick={() => void checkFailedSubmission()} disabled={checkingRecovery} className="mr-3 font-medium underline disabled:opacity-40">{checkingRecovery ? '正在核对…' : '重新核对原消息'}</button>
+          ) : (
+            <button type="button" onClick={() => restoreFailedSubmission()} disabled={Boolean(composerText.trim() || pendingAttachments.length || conversations.selecting || submitting || checkingRecovery)} className="mr-3 font-medium underline disabled:opacity-40">恢复到原对话</button>
+          )}
+          <button type="button" onClick={() => {
+            if (failedSubmission.uncertain && !confirmRecoveryCopy) setConfirmRecoveryCopy(true);
+            else restoreFailedSubmission(true);
+          }} disabled={Boolean(composerText.trim() || pendingAttachments.length || conversations.selecting || submitting || checkingRecovery)} className="mr-3 font-medium underline disabled:opacity-40">
+            {confirmRecoveryCopy ? '确认另存，发送可能重复' : '恢复到原项目新草稿'}
+          </button>
+          {confirmRecoveryCopy ? <p>原消息可能已经保存；另存后发送会创建新消息，可能重复。</p> : null}
+          {failedSubmissions.length > 1 ? <button type="button" disabled={checkingRecovery || conversations.selecting} onClick={() => {
+            setFailedSubmissions((items) => [...items.slice(1), items[0]!]);
+            setRecoveryNotice(null);
+            setConfirmRecoveryCopy(false);
+            setConfirmRecoveryDiscard(false);
+          }} className="mr-3 font-medium underline disabled:opacity-40">跳过，查看下一项</button> : null}
+          <button type="button" disabled={checkingRecovery || conversations.selecting} onClick={() => {
+            if (!confirmRecoveryDiscard) setConfirmRecoveryDiscard(true);
+            else {
+              setFailedSubmissions((items) => items.slice(1));
+              setConfirmRecoveryDiscard(false);
+              setConfirmRecoveryCopy(false);
+              setRecoveryNotice(null);
+            }
+          }} className="font-medium underline disabled:opacity-40">{confirmRecoveryDiscard ? '确认丢弃此项文字和附件' : '丢弃此项'}</button>
+          {confirmRecoveryDiscard ? <p>丢弃后无法从此队列恢复文字和附件。</p> : null}
           {composerText.trim() || pendingAttachments.length ? <p>请先处理当前输入框中的文字和附件，避免覆盖。</p> : null}
         </div>
       ) : null}
