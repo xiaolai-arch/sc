@@ -1,8 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ChatAttachment } from '../../shared/attachments';
-import { MAX_ATTACHMENTS } from '../../shared/attachments';
+import { attachmentDisplayName, MAX_ATTACHMENTS, type ChatAttachment } from '../../shared/attachments';
 import type { ModelImage, ModelImageMediaType } from '../agent/model-client';
 
 const IMAGE_TYPES = new Set<ModelImageMediaType>(['image/jpeg', 'image/png', 'image/webp']);
@@ -10,12 +9,6 @@ const IMAGE_TYPES = new Set<ModelImageMediaType>(['image/jpeg', 'image/png', 'im
 const TEXT_LIMIT = 20_000;
 /** Hard ceiling across all text attachments in one turn. */
 const TOTAL_TEXT_LIMIT = 80_000;
-
-/** A name is model-visible text: keep it one short, control-free line. */
-function safeName(name: string): string {
-  const cleaned = name.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
-  return cleaned.slice(0, 120) || '附件';
-}
 
 function textBlock(name: string, content: string): string {
   return [
@@ -49,7 +42,7 @@ export async function prepareAttachments(
 
   try {
     for (const attachment of (attachments ?? []).slice(0, MAX_ATTACHMENTS)) {
-      const name = safeName(attachment.name);
+      const name = attachmentDisplayName(attachment.name);
       if (attachment.kind === 'image') {
         if (!IMAGE_TYPES.has(attachment.mediaType as ModelImageMediaType)) continue;
         if (!dir) dir = await mkdtemp(join(tmpdir(), 'asaki-upload-'));

@@ -408,6 +408,21 @@ describe('ButlerServiceImpl replies', () => {
     expect(request?.messages.at(-1)?.images).toHaveLength(1);
   });
 
+  test('passes complete Unicode attachment names and extensions to the model', async () => {
+    const client = new FakeModelClient(['好。']);
+    const boundary = `${'a'.repeat(119)}😀.txt`;
+    const long = `${'😀'.repeat(160)}.txt`;
+    await makeService(client).send({
+      message: '读取',
+      attachments: [boundary, long].map((name) => ({
+        name, mediaType: 'text/plain', size: 1, kind: 'text' as const, data: 'x'
+      }))
+    });
+    const prompt = client.calls[0]?.messages.at(-1)?.content;
+    expect(prompt).toContain(`[文件附件：${boundary}]`);
+    expect(prompt).toContain(`[文件附件：${'😀'.repeat(155)}….txt]`);
+  });
+
   test('finds a focus task across workspaces when workspaceId is omitted', async () => {
     const client = new FakeModelClient(['这个任务先拆成两步。']);
 

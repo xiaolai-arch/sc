@@ -683,9 +683,13 @@ function requireSend(value: unknown): SendMessageInput {
           const rawKind = entry['kind'];
           const kind: AttachmentKind | null =
             rawKind === 'image' || rawKind === 'text' ? rawKind : null;
-          const name = typeof entry['name'] === 'string' ? entry['name'].slice(0, 160) : '';
+          const rawName = typeof entry['name'] === 'string' ? entry['name'] : '';
           const data = typeof entry['data'] === 'string' ? entry['data'] : '';
-          if (kind === null || name.length === 0) return [];
+          if (kind === null || !rawName.trim()) return [];
+          if (/[\u0000-\u001f\u007f/\\]/u.test(rawName) || Array.from(rawName).length > 255) {
+            throw new Error('消息附件元数据无效。');
+          }
+          const name = attachmentDisplayName(rawName);
           if (data.length === 0 || data.length > 16_000_000) return [];
           return [
             {

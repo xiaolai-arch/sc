@@ -118,6 +118,21 @@ test('routes every channel to the matching api method', async () => {
   expect(butler.send).toHaveBeenCalledWith({ workspaceId: 'ws-1', message: '今天学什么？' });
 });
 
+test('send validates paths and preserves Unicode attachment names across IPC', async () => {
+  const butler = fakeButler();
+  const { context } = await makeContext(fakeWorkspace(), butler);
+  const handlers = createIpcHandlers(context.api);
+  const boundary = `${'a'.repeat(119)}😀.txt`;
+  const attachment = { name: boundary, mediaType: 'text/plain', size: 1, kind: 'text', data: 'x' };
+  await handlers.send({ message: 'hi', attachments: [attachment, { ...attachment, name: `${'😀'.repeat(160)}.txt` }] });
+  expect(butler.send).toHaveBeenCalledWith(expect.objectContaining({ attachments: [
+    attachment, { ...attachment, name: `${'😀'.repeat(155)}….txt` }
+  ] }));
+  await expect(handlers.send({ message: 'hi', attachments: [{ ...attachment, name: 'C:\\secret\\file.txt' }] }))
+    .rejects.toThrow(/消息附件/);
+  expect(butler.send).toHaveBeenCalledTimes(1);
+});
+
 test('deletes a note through the workspace service', async () => {
   const deleteNote = vi.fn().mockResolvedValue(undefined);
   const workspace = fakeWorkspace({ deleteNote });

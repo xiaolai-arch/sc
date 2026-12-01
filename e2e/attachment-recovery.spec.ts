@@ -127,33 +127,47 @@ test('selected synthetic filenames use safe Unicode metadata through real IPC', 
   const { page, environment } = launched;
   try {
     const longName = `${'😀'.repeat(160)}.txt`;
+    const boundary = `${'a'.repeat(119)}😀.txt`;
     const expected = `${'😀'.repeat(155)}….txt`;
-    await page.getByLabel('选择附件').evaluate((input, name) => {
+    await page.getByLabel('选择附件').evaluate((input, { name, boundaryName }) => {
       const files = new DataTransfer();
       files.items.add(new File(['private first'], 'notes\\draft.txt', { type: 'text/plain' }));
       files.items.add(new File(['private second'], name, { type: 'text/plain' }));
+      files.items.add(new File(['private third'], boundaryName, { type: 'text/plain' }));
       (input as HTMLInputElement).files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    }, longName);
+    }, { name: longName, boundaryName: boundary });
     await expect(page.getByRole('button', { name: '移除附件 notes_draft.txt' })).toBeVisible();
     await expect(page.getByRole('button', { name: `移除附件 ${expected}` })).toBeVisible();
-    await page.getByLabel('向阿咲提问').fill('filename test');
+    await page.getByLabel('向阿咲提问').fill('E2E_FILENAME_ECHO_ONLY');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect.poll(async () => page.evaluate(async () => {
       const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
       const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
-      return conversations.find((item) => item?.messages.some((message) => message.text === 'filename test')) ?? null;
+      return conversations.find((item) => item?.messages.some((message) => message.text === 'E2E_FILENAME_ECHO_ONLY')) ?? null;
     }), { timeout: 30_000 }).not.toBeNull();
     const saved = await page.evaluate(async () => {
       const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
       const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
-      return conversations.find((item) => item?.messages.some((message) => message.text === 'filename test'))!;
+      return conversations.find((item) => item?.messages.some((message) => message.text === 'E2E_FILENAME_ECHO_ONLY'))!;
     });
-    expect(saved.messages.find((message) => message.text === 'filename test')?.attachments?.map((item) => item.name))
-      .toEqual(['notes_draft.txt', expected]);
+    expect(saved.messages.find((message) => message.text === 'E2E_FILENAME_ECHO_ONLY')?.attachments?.map((item) => item.name))
+      .toEqual(['notes_draft.txt', expected, boundary]);
+    await expect.poll(async () => page.evaluate(async () => {
+      const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
+      const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
+      return conversations.flatMap((item) => item?.messages ?? []).filter((message) => message.role === 'assistant').map((message) => message.text).join('\n');
+    }), { timeout: 30_000 }).toContain(`[文件附件：${boundary}]`);
+    const assistant = await page.evaluate(async (id) => {
+      const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
+      return (await api.getConversation(id))!.messages.filter((message) => message.role === 'assistant').map((message) => message.text).join('\n');
+    }, saved.id);
+    expect(assistant).toContain(`[文件附件：${expected}]`);
+    expect(assistant).toContain('[文件附件：notes_draft.txt]');
     const disk = await readFile(join(environment.userData, 'conversations', `${saved.id}.json`), 'utf8');
     expect(disk).not.toContain('private first');
     expect(disk).not.toContain('private second');
+    expect(disk).not.toContain('private third');
     await expect(page.evaluate(async (id) => {
       const api = (window as unknown as { studyCoach: StudyCoachApi }).studyCoach;
       await api.appendConversationMessage(id, {

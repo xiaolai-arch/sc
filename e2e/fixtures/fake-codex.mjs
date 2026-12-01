@@ -68,7 +68,10 @@ const createdWorkspaceId =
 const createSucceeded = createdWorkspaceId !== null;
 
 let reply;
-if (prompt.includes('TOOL RESULT (plan_workspace)')) {
+if (prompt.includes('E2E_FILENAME_ECHO_ONLY')) {
+  // Return names alone so the test can verify what this fake model received.
+  reply = prompt.split('\n').filter((line) => line.startsWith('[文件附件：')).join('\n');
+} else if (prompt.includes('TOOL RESULT (plan_workspace)')) {
   // The turn after the planner ran: wrap up with plain text so the butler
   // does not loop into another tool call.
   reply = '排好了，今天只安排这一件，做完就休息。';
