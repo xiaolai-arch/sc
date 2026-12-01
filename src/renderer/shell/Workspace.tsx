@@ -354,6 +354,11 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   const [planFocusId, setPlanFocusId] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [draftModel, setDraftModel] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  // Invalidates the right to select a conversation after navigation, including
+  // while its budget check has not yet started creation.
+  const conversationTargetRef = useRef(0);
   const [modelSaving, setModelSaving] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [budgetPrompt, setBudgetPrompt] = useState<{ used: number; limit: number } | null>(
@@ -739,6 +744,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       setModelError(null);
       setSidebarOpen(false);
       setSection('chat');
+      conversationTargetRef.current += 1;
       setDraftModel('');
       void conversations.select(external.id);
     });
@@ -853,6 +859,8 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       workspaceId?: string | null;
       /** Model staged for this composer's new conversation. */
       draftModel?: string;
+      budgetConfirmed?: boolean;
+      shouldSelectCreated?: () => boolean;
       /** Files attached to this turn only. */
       attachments?: ChatAttachment[];
     }
@@ -863,7 +871,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       : options.conversation ?? conversations.active;
     // One turn per conversation; another conversation may still be generating.
     if (starting && conversationRuns.hasActive(starting.id)) return false;
-    if (!(await confirmBudget())) return false;
+    if (!options.budgetConfirmed && !(await confirmBudget())) return false;
     retryTurnRef.current = null;
     setCanRetryTurn(false);
     setActionError(null);
@@ -881,7 +889,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
           ...(creationWorkspaceId ? { workspaceId: creationWorkspaceId } : {}),
           ...(options.draftModel ? { model: options.draftModel } : {}),
           permissions
-        });
+        }, options.shouldSelectCreated?.() ?? true);
       } catch (cause) {
         if (mountedRef.current) setActionError(messageOf(cause));
         return false;
@@ -1002,36 +1010,45 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   async function submitComposer(text: string): Promise<boolean> {
     // While another conversation is loading, `active` is null; sending now
     // would create a brand-new thread instead of reaching the selected one.
-    if (conversations.selecting) return false;
+    if (conversations.selecting || submittingRef.current) return false;
     if (conversations.active && conversationRuns.hasActive(conversations.active.id)) {
       return false;
     }
+    submittingRef.current = true;
+    setSubmitting(true);
+    const target = conversationTargetRef.current;
     const conversation = conversations.active;
-    if (!(await confirmBudget())) return false;
-    if (editingMessageId && conversation) {
-      const index = conversation.messages.findIndex(
-        (message) => message.id === editingMessageId
-      );
-      if (index >= 0) {
-        try {
-          await conversations.truncate(conversation.id, index);
-        } catch (cause) {
-          setActionError(messageOf(cause));
-          return false;
+    try {
+      if (!(await confirmBudget())) return false;
+      if (editingMessageId && conversation) {
+        const index = conversation.messages.findIndex(
+          (message) => message.id === editingMessageId
+        );
+        if (index >= 0) {
+          try {
+            await conversations.truncate(conversation.id, index);
+          } catch (cause) {
+            setActionError(messageOf(cause));
+            return false;
+          }
         }
       }
+      setEditingMessageId(null);
+      const sent = await runTurn(text, {
+        appendUser: true,
+        conversation,
+        ...(!conversation && draftModel ? { draftModel } : {}),
+        budgetConfirmed: true,
+        shouldSelectCreated: () => target === conversationTargetRef.current,
+        attachments: pendingAttachments
+      });
+      // Do not clear attachments staged after navigating to another draft.
+      if (sent && target === conversationTargetRef.current) setPendingAttachments([]);
+      return sent;
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
     }
-    setEditingMessageId(null);
-    const sent = await runTurn(text, {
-      appendUser: true,
-      conversation,
-      ...(!conversation && draftModel ? { draftModel } : {}),
-      attachments: pendingAttachments
-    });
-    // Only the turn that went out consumes the files; a failed send keeps them
-    // staged so the user can retry without picking the files again.
-    if (sent) setPendingAttachments([]);
-    return sent;
   }
 
   async function regenerateMessage(messageId: string) {
@@ -1220,7 +1237,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   }
 
   function openModelPicker() {
-    if (conversations.selecting) return;
+    if (conversations.selecting || submittingRef.current) return;
     setModelError(null);
     setModelPickerOpen(true);
   }
@@ -1240,7 +1257,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   async function saveConversationModel(model: string) {
     const active = conversations.active;
-    if (conversations.selecting) return;
+    if (conversations.selecting || submittingRef.current) return;
     if (!active) {
       const trimmed = model.trim();
       if (Array.from(trimmed).length > 120) {
@@ -1368,6 +1385,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   }
 
   function resetDraftState() {
+    conversationTargetRef.current += 1;
     conversations.startDraft();
     setDraftModel('');
     setActionError(null);
@@ -1380,6 +1398,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   /** Leaves the open conversation but keeps a typed composer draft. */
   function leaveConversation() {
+    conversationTargetRef.current += 1;
     conversations.startDraft();
     setDraftModel('');
     setActionError(null);
@@ -1391,7 +1410,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
   function selectDaily() {
     guardSettings(() => {
       const alreadyHere = section === 'chat' && chatScope === 'daily';
-      if (chatScope !== 'daily') setDraftModel('');
+      if (chatScope !== 'daily' && !conversations.active) leaveConversation();
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(null);
@@ -1410,7 +1429,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   function selectUnfiled() {
     guardSettings(() => {
-      if (chatScope !== 'unfiled') setDraftModel('');
+      if (chatScope !== 'unfiled' && !conversations.active) leaveConversation();
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(null);
@@ -1423,7 +1442,9 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   function selectWorkspace(id: string) {
     guardSettings(() => {
-      if (chatScope !== 'workspace' || projectId !== id) setDraftModel('');
+      if ((chatScope !== 'workspace' || projectId !== id) && !conversations.active) {
+        leaveConversation();
+      }
       setSidebarOpen(false);
       setSection('chat');
       setProjectId(id);
@@ -1480,7 +1501,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   /** Every "ask the butler" affordance lands in chat and sends the prompt. */
   function promptButler(prompt: string, workspaceIdOverride?: string) {
-    if (typing) return;
+    if (typing || submittingRef.current) return;
     guardSettings(() => {
       changeSection('chat');
       const explicitWorkspaceId =
@@ -1518,7 +1539,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
 
   /** Schedule actions always start a cross-workspace daily conversation. */
   function promptDaily(prompt: string) {
-    if (typing) return;
+    if (typing || submittingRef.current) return;
     guardSettings(() => {
       resetDraftState();
       setProjectId(null);
@@ -1559,6 +1580,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       // Opening a conversation never stops a turn: the answer keeps streaming
       // in the background and is already visible when the user comes back.
       conversationRuns.clearSettled(id);
+      conversationTargetRef.current += 1;
       setDraftModel('');
       setActionError(null);
       setEditingMessageId(null);
@@ -1857,7 +1879,12 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
               onOpenProfile={() => changeSection('profile')}
               typing={typing}
               loading={conversations.selecting}
+              submitting={submitting}
               onSend={(text) => submitComposer(text)}
+              onFailedSend={(text) => {
+                setComposerText((current) => current.trim() ? `${text}\n${current}` : text);
+                setActionError('上一条消息未发送，已放回输入框；请确认当前对话后重试。');
+              }}
               modelLabel={displayModel}
               hasApiKey={hasApiKey}
               onOpenSettings={openSettings}

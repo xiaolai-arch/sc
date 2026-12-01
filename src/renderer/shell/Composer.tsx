@@ -26,11 +26,14 @@ type ComposerProps = {
   onTextChange: (text: string) => void;
   /** Returning `false` keeps the draft (e.g. the user cancelled sending). */
   onSend: (text: string) => void | boolean | Promise<void | boolean>;
+  onFailedSend?: (text: string) => void;
   disabled?: boolean;
   onStop?: () => void;
   editing?: boolean;
   onCancelEdit?: () => void;
   onOpenModelPicker?: () => void;
+  /** The current message is being stored; model changes apply afterwards. */
+  submitting?: boolean;
   /** Files staged for the next message. */
   attachments?: ChatAttachment[];
   onAttachmentsChange?: (attachments: ChatAttachment[]) => void;
@@ -59,11 +62,13 @@ export function Composer({
   text,
   onTextChange,
   onSend,
+  onFailedSend,
   disabled = false,
   onStop,
   editing = false,
   onCancelEdit,
   onOpenModelPicker,
+  submitting = false,
   attachments = [],
   onAttachmentsChange,
   permissions,
@@ -149,9 +154,11 @@ export function Composer({
       // A thrown send is a failed send; the caller already reported it.
       accepted = false;
     }
-    // The message never reached the conversation, so put the draft back — but
-    // never overwrite text the user typed while the send was in flight.
-    if (accepted === false && textRef.current.trim() === '') onTextChange(trimmed);
+    // Preserve a failed message even if the user typed a second draft meanwhile.
+    if (accepted === false) {
+      if (onFailedSend) onFailedSend(trimmed);
+      else onTextChange(textRef.current.trim() ? `${trimmed}\n${textRef.current}` : trimmed);
+    }
   }
 
   const currentMode = permissions ? modeOf(permissions) : null;
@@ -160,6 +167,7 @@ export function Composer({
   return (
     <div className={hero ? 'w-full' : 'shrink-0 px-4 pb-4 pt-2 md:px-6'}>
       <div className="mx-auto w-full max-w-[760px] rounded-2xl bg-white p-3 shadow-sm dark:bg-[#1c1c1e]">
+        {submitting ? <p className="mb-2 text-xs text-gray-500">正在发送，完成后可继续发送或更换模型。</p> : null}
         {editing ? (
           <div className="mb-2 flex items-center justify-between rounded-xl bg-[#0071e3]/5 px-3 py-1.5 text-[12px] text-gray-500 dark:bg-[#0a84ff]/10 dark:text-[#a1a1a6]">
             <span>正在编辑已发送的消息</span>
@@ -320,8 +328,10 @@ export function Composer({
               <button
                 type="button"
                 aria-label="设置本对话模型"
+                disabled={submitting}
+                title={submitting ? '正在发送，完成后可更换模型' : '设置本对话模型'}
                 onClick={onOpenModelPicker}
-                className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-[12px] font-medium text-gray-500 transition-all duration-300 hover:bg-black/[0.04] hover:opacity-80 hover:text-black active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]/30 motion-reduce:transition-none motion-reduce:active:scale-100 dark:text-[#8e8e93] dark:hover:bg-white/[0.06] dark:hover:text-[#f5f5f7]"
+                className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-[12px] font-medium text-gray-500 transition-all duration-300 hover:bg-black/[0.04] hover:opacity-80 hover:text-black active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]/30 motion-reduce:transition-none motion-reduce:active:scale-100 dark:text-[#8e8e93] dark:hover:bg-white/[0.06] dark:hover:text-[#f5f5f7]"
               >
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34c759]" />
                 <span className="truncate">{modelLabel}</span>

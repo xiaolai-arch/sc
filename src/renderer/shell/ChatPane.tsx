@@ -31,7 +31,9 @@ type ChatPaneProps = {
   typing: boolean;
   /** A different conversation is loading; the composer is not yet targetable. */
   loading?: boolean;
+  submitting?: boolean;
   onSend: (text: string) => void | boolean | Promise<void | boolean>;
+  onFailedSend?: (text: string) => void;
   modelLabel: string;
   hasApiKey: boolean;
   onOpenSettings: () => void;
@@ -174,7 +176,9 @@ export function ChatPane({
   messages,
   typing,
   loading = false,
+  submitting = false,
   onSend,
+  onFailedSend,
   modelLabel,
   hasApiKey,
   onOpenSettings,
@@ -322,7 +326,9 @@ export function ChatPane({
                   text={composerText}
                   onTextChange={onComposerTextChange}
                   onSend={onSend}
-                  disabled={typing || loading}
+                  {...(onFailedSend ? { onFailedSend } : {})}
+                  disabled={typing || loading || submitting}
+                  submitting={submitting}
                   {...(onOpenModelPicker ? { onOpenModelPicker } : {})}
                   attachments={attachments}
                   {...(onAttachmentsChange ? { onAttachmentsChange } : {})}
@@ -443,7 +449,9 @@ export function ChatPane({
         text={composerText}
         onTextChange={onComposerTextChange}
         onSend={onSend}
-        disabled={typing || loading}
+        {...(onFailedSend ? { onFailedSend } : {})}
+        disabled={typing || loading || submitting}
+        submitting={submitting}
         editing={editing}
         attachments={attachments}
         {...(onAttachmentsChange ? { onAttachmentsChange } : {})}

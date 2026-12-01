@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { homeGreeting } from '../../src/shared/greeting';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { sendPrompt } from './send-prompt';
 import { Workspace } from '../../src/renderer/shell/Workspace';
@@ -59,6 +59,131 @@ test('a new draft resets a staged model without creating a conversation', async 
   await userEvent.click(screen.getByRole('button', { name: '新对话' }));
   expect(screen.getByRole('button', { name: '设置本对话模型' })).not.toHaveTextContent('discard-me');
   expect(await api.listConversations()).toHaveLength(0);
+});
+
+test('a pending creation cannot steal another project or split a second message', async () => {
+  const api = setup();
+  const originalCreate = api.createConversation.bind(api);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const create = vi.spyOn(api, 'createConversation').mockImplementation(async (input) => {
+    await gate;
+    return originalCreate(input);
+  });
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.click(screen.getByRole('button', { name: '设置本对话模型' }));
+  await userEvent.type(screen.getByLabelText('模型'), 'model-a');
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'first message');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).toBeDisabled();
+  expect(screen.getByText(/正在发送，完成后/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '考研' }));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'second message');
+  expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+  fireEvent.keyDown(screen.getByLabelText('向阿咲提问'), { key: 'Enter', code: 'Enter' });
+  expect(create).toHaveBeenCalledTimes(1);
+  await act(async () => { release(); });
+  await waitFor(async () => expect((await api.listConversations()).length).toBe(1));
+  await waitFor(() => expect(screen.queryByText(/正在发送，完成后/)).not.toBeInTheDocument());
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('second message');
+  expect(screen.queryAllByText('first message').some((node) => node.tagName === 'P')).toBe(false);
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).not.toHaveTextContent('model-a');
+  const first = await api.getConversation((await api.listConversations())[0]!.id);
+  expect(first?.model).toBe('model-a');
+  expect(first?.workspaceId).not.toBe('kaoyan');
+  expect(first?.messages.some((message) => message.text === 'first message')).toBe(true);
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(async () => expect((await api.listConversations()).length).toBe(2));
+  const conversations = await Promise.all((await api.listConversations()).map((item) => api.getConversation(item.id)));
+  const second = conversations.find((item) => item?.messages.some((message) => message.text === 'second message'));
+  expect(second?.workspaceId).toBe('kaoyan');
+  expect(second?.model).toBeUndefined();
+});
+
+test('a new draft during delayed creation remains selected', async () => {
+  const api = setup();
+  const originalCreate = api.createConversation.bind(api);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const create = vi.spyOn(api, 'createConversation').mockImplementation(async (input) => {
+    await gate;
+    return originalCreate(input);
+  });
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'first delayed');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(create).toHaveBeenCalled());
+  await userEvent.click(screen.getByRole('button', { name: '新对话' }));
+  await act(async () => { release(); });
+  await waitFor(async () => expect(await api.listConversations()).toHaveLength(1));
+  expect(screen.queryAllByText('first delayed').some((node) => node.tagName === 'P')).toBe(false);
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('');
+});
+
+test('holds a second message until the first conversation is created', async () => {
+  const api = setup();
+  const originalCreate = api.createConversation.bind(api);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const create = vi.spyOn(api, 'createConversation').mockImplementation(async (input) => {
+    await gate;
+    return originalCreate(input);
+  });
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'first message');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'second message');
+  fireEvent.keyDown(screen.getByLabelText('向阿咲提问'), { key: 'Enter', code: 'Enter' });
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('second message');
+  await act(async () => { release(); });
+  await waitFor(() => expect(screen.queryByText(/正在发送，完成后/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(async () => {
+    const list = await api.listConversations();
+    expect(list).toHaveLength(1);
+    const conversation = await api.getConversation(list[0]!.id);
+    expect(conversation?.messages.filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['first message', 'second message']);
+  });
+});
+
+test('a failed delayed creation keeps both the failed message and later draft', async () => {
+  const api = setup();
+  let reject!: (error: Error) => void;
+  vi.spyOn(api, 'createConversation').mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'first failed');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await screen.findByText(/正在发送，完成后/);
+  await userEvent.click(screen.getByRole('button', { name: '考研' }));
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'second draft');
+  await act(async () => { reject(new Error('failed')); });
+  await waitFor(() => expect(screen.getByLabelText('向阿咲提问')).toHaveValue('first failed\nsecond draft'));
+  expect(screen.getByText(/上一条消息未发送/)).toBeInTheDocument();
+  expect(await api.listConversations()).toHaveLength(0);
+});
+
+test.each(['新对话', '考研'])('switching to %s during a delayed budget check does not select the old send', async (destination) => {
+  const api = setup();
+  await screen.findByText(homeGreeting('xiaolai', new Date()));
+  const usage = await api.getUsageSummary(1);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const budget = vi.spyOn(api, 'getUsageSummary').mockImplementationOnce(async () => { await gate; return usage; });
+  await userEvent.type(screen.getByLabelText('向阿咲提问'), 'budget delayed');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(budget).toHaveBeenCalled());
+  expect(screen.getByRole('button', { name: '设置本对话模型' })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: destination }));
+  await act(async () => { release(); });
+  await waitFor(async () => expect((await api.listConversations()).length).toBe(1));
+  expect(screen.queryAllByText('budget delayed').some((node) => node.tagName === 'P')).toBe(false);
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('');
+  expect(budget).toHaveBeenCalledTimes(1);
 });
 
 test('sets, shows and clears a per-conversation model', async () => {

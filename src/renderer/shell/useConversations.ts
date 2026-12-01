@@ -23,7 +23,7 @@ export type ConversationController = {
   reloadActive: () => Promise<void>;
   select: (id: string) => Promise<void>;
   startDraft: () => void;
-  create: (input?: CreateConversationInput) => Promise<Conversation>;
+  create: (input?: CreateConversationInput, select?: boolean) => Promise<Conversation>;
   append: (id: string, message: ConversationMessage) => Promise<Conversation>;
   remove: (id: string) => Promise<void>;
   setModel: (id: string, model: string | null) => Promise<void>;
@@ -163,12 +163,12 @@ export function useConversations(): ConversationController {
     }
   }, []);
 
-  const create = useCallback(async (input?: CreateConversationInput) => {
-    const request = ++selectRequestRef.current;
-    setSelecting(false);
+  const create = useCallback(async (input?: CreateConversationInput, select = true) => {
+    const request = select ? ++selectRequestRef.current : null;
+    if (select) setSelecting(false);
     const api = apiOrThrow();
     const conversation = await api.createConversation(input);
-    if (request === selectRequestRef.current) {
+    if (request !== null && request === selectRequestRef.current) {
       setActive(conversation);
     }
     await refresh();
