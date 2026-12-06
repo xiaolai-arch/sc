@@ -206,6 +206,12 @@ export interface ConversationApi {
    * again after the user re-picks the directory. Never a notification.
    */
   statBackupDirectory?(path: string): Promise<BackupDirectoryStatus>;
+  /**
+   * Lists one local directory for the in-page path picker. Only the local web
+   * server answers; the desktop renderer reaches the same operations through
+   * native dialogs instead.
+   */
+  browseDirectory?(input: BrowseDirectoryInput): Promise<DirectoryListing>;
 }
 
 /** Partial settings update; nested notifications/budget accept partials. */
@@ -305,6 +311,36 @@ export interface BackupDirectoryStatus {
 /** True when the auto backup may write into this directory. */
 export function isBackupDirectoryValid(status: BackupDirectoryStatus): boolean {
   return status.exists && status.isDirectory;
+}
+
+/** One entry of a local directory listing, for the in-page path picker. */
+export interface PathEntry {
+  name: string;
+  /** Absolute path of the entry. */
+  path: string;
+  kind: 'directory' | 'file';
+}
+
+/** Asks the local web server for one directory of the in-page path picker. */
+export interface BrowseDirectoryInput {
+  /** Directory to list; null asks for the filesystem roots (drives). */
+  path: string | null;
+  /** Lower-case extensions without the dot; when set, only matching files are listed. */
+  extensions?: string[];
+}
+
+/** Answer of `browseDirectory`. Names only — the listing never reads a file. */
+export interface DirectoryListing {
+  /** The listed absolute path; null while the picker shows the roots. */
+  path: string | null;
+  /** Parent directory, or null at a filesystem root. */
+  parent: string | null;
+  /** Roots when `path` is null, otherwise the entries: directories first, names sorted. */
+  entries: PathEntry[];
+  /** Well-known folders offered as shortcuts (home, documents, …); may be empty. */
+  shortcuts: PathEntry[];
+  /** True when `entries` was cut at the server's size limit. */
+  truncated: boolean;
 }
 
 /** Result of a local backup; the backup never contains secrets. */

@@ -470,6 +470,24 @@ export function FolderPlusIcon({ className }: IconProps) {
   );
 }
 
+export function FileIcon({ className }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={iconClassName(className)}
+    >
+      <path d="M7 3.5h7l4.5 4.5v11.5a1 1 0 01-1 1H7a1 1 0 01-1-1v-15a1 1 0 011-1z" />
+      <path d="M14 3.5V8h4.5" />
+    </svg>
+  );
+}
+
 export function BookOpenIcon({ className }: IconProps) {
   return (
     <svg

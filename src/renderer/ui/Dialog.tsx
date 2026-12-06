@@ -11,6 +11,12 @@ type DialogProps = {
   footer?: ReactNode;
   /** Panel width class; defaults to max-w-lg. */
   widthClassName?: string;
+  /**
+   * Stacking class for the overlay. A dialog opened from inside another one
+   * is rendered later in the document, so it has to be given a higher layer
+   * explicitly or the dialog that opened it covers it.
+   */
+  layerClassName?: string;
 };
 
 const FOCUSABLE_SELECTOR =
@@ -22,7 +28,8 @@ export function Dialog({
   title,
   children,
   footer,
-  widthClassName = 'max-w-lg'
+  widthClassName = 'max-w-lg',
+  layerClassName = 'z-50'
 }: DialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -43,6 +50,11 @@ export function Dialog({
     panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Only the dialog on top reacts. When one dialog opens another, the
+      // lower one must not close on the same Escape or fight over the Tab key;
+      // the top one is the last such dialog in the document.
+      const openPanels = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (openPanels[openPanels.length - 1] !== panel) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current();
@@ -82,7 +94,12 @@ export function Dialog({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 dark:bg-black/60 p-6">
+    <div
+      className={cn(
+        'fixed inset-0 flex items-center justify-center bg-black/30 dark:bg-black/60 p-6',
+        layerClassName
+      )}
+    >
       <div
         ref={panelRef}
         role="dialog"

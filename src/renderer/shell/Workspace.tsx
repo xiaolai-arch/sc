@@ -1881,6 +1881,7 @@ export function Workspace({ hasApiKey, needsOnboarding = false, onRefresh }: Wor
       return;
     }
     if (reference.kind === 'knowledge-topic') {
+      setKnowledgeFocusTopicId(reference.id);
       changeSection('knowledge');
       return;
     }

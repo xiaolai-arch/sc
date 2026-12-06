@@ -9,7 +9,7 @@
 - **记录**：笔记、日志、复盘、可见的个人画像
 - **督促**：提醒、打卡、连续反馈
 
-所有数据本地优先：无账号、无服务器、无遥测；知识库是纯 markdown，Obsidian 可以直接打开。API key 只进入 Electron `safeStorage`（系统钥匙串），不会写进 vault、日志或测试快照。
+所有数据本地优先：无账号、无远程业务服务器、无遥测；知识库是纯 markdown，Obsidian 可以直接打开。API key 只进入 Electron `safeStorage`（系统钥匙串），不会写进 vault、日志或测试快照。
 
 ## 截图
 
@@ -75,7 +75,17 @@
 
 考研是最完整的示例 workspace；英语、项目、生活用来验证“不只是考研”。
 
+知识主题笔记可导入 Markdown、纯文本和可提取文字的 PDF，PDF 按页保留文字；扫描件暂不支持识别。Agent 可按主题分段读取原文，并在本次参考中打开来源主题。功能差距与后续范围见 [DeepTutor 功能对照](docs/deeptutor-alignment.md)。
+
 ## 开发
+
+`main` 保存经过验证的完整版本，日常开发从 `dev` 开始。功能改动先合入 `dev`，验证通过后再通过 Pull Request 合入 `main`。
+
+```bash
+git fetch origin
+git switch dev
+git pull --ff-only
+```
 
 需要 Node.js 24+。
 
@@ -85,6 +95,24 @@
 npm install
 npm run dev        # Electron 桌面应用（真实 main/preload/renderer + 本地 vault）
 ```
+
+本地 Web 版（真实本地 vault、Agent 和提醒，与桌面版共用同一份数据和模型配置）：
+
+```bash
+npm run start:web
+```
+
+启动后会自动打开浏览器，地址是 http://127.0.0.1:5173（端口被占用时顺延，终端里会打印实际地址）。在启动它的终端按 Ctrl+C 停止服务（Windows 上如提示是否终止批处理，选 Y）。
+
+- 服务只监听本机回环地址，页面带一次性令牌，其他网站无法调用。
+- 选文件夹、选视频在页面里完成（浏览器没有原生对话框）；导出备份、从备份恢复、打开生成的文件都可用。
+- 提醒和主动回访按桌面版的计划运行：系统通知照常弹出，点通知会在浏览器里打开页面。
+- 桌面版和 Web 版不能同时使用同一份数据，后启动的那个会直接退出并说明原因。
+- 没有：托盘、全局快捷键、开机自启。
+
+可选环境变量：`ASAKI_WEB_PORT`（起始端口）、`ASAKI_WEB_NO_OPEN=1`（不自动打开浏览器）、`ASAKI_WEB_VAULT_DIR`（全新安装时的默认 vault 位置）。打包后的应用加 `--web` 参数也以这种方式启动。
+
+运行时仍是 Electron（只是不开窗口）：密钥加密和业务逻辑只有一份，之后打包成应用发布时路径不变。自动化验证覆盖 Chromium 内核（`e2e/web-mode.spec.ts`）；Firefox 和 Safari 未测试。
 
 浏览器原型（使用 mock API，不读写真实 vault）：
 

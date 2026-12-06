@@ -1,6 +1,7 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   KNOWLEDGE_NOTE_CONFLICT_MESSAGE,
+  MAX_KNOWLEDGE_NOTE_LENGTH,
   resolveKnowledgeLink,
   type KnowledgeBacklink,
   type KnowledgeNote,
@@ -66,6 +67,9 @@ export function KnowledgeNotePane({
   onBack
 }: KnowledgeNotePaneProps) {
   const [mode, setMode] = useState<Mode>('edit');
+  const [importError, setImportError] = useState<string | null>(null);
+  const currentTopic = useRef(topic.id);
+  currentTopic.current = topic.id;
   const {
     body,
     status,
@@ -81,6 +85,36 @@ export function KnowledgeNotePane({
     reloadNote,
     reloadBacklinks
   } = useKnowledgeNote({ topicId: topic.id, getNote, saveNote, getBacklinks });
+
+  const currentBody = useRef(body);
+  currentBody.current = body;
+
+  async function importText(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const target = topic.id;
+    setImportError(null);
+    const isPdf = /\.pdf$/i.test(file.name);
+    if ((!isPdf && !/\.(txt|md|markdown)$/i.test(file.name)) || file.size > (isPdf ? 10 * 1024 * 1024 : MAX_KNOWLEDGE_NOTE_LENGTH * 4)) {
+      setImportError('请选择 10 MB 以内的 PDF，或 800 KB 以内的 Markdown、文本文件。');
+      return;
+    }
+    try {
+      const text = isPdf ? await (await import('./read-pdf-material')).readPdfMaterial(file) : await file.text();
+      if (currentTopic.current !== target) return;
+      const title = file.name.replace(/[\r\n]/g, ' ');
+      const addition = `\n\n## 导入资料：${title}\n\n${text.trim()}\n`;
+      if (currentBody.current.length + addition.length > MAX_KNOWLEDGE_NOTE_LENGTH) {
+        setImportError('导入后笔记超过长度上限，请拆分资料。');
+        return;
+      }
+      setBody(currentBody.current + addition);
+      setMode('edit');
+    } catch (error) {
+      if (currentTopic.current === target) setImportError(error instanceof Error ? error.message : '读取文件失败，请重试。');
+    }
+  }
 
   function show(next: Mode) {
     if (next === mode) return;
@@ -194,6 +228,10 @@ export function KnowledgeNotePane({
             </button>
           </div>
           <div className="flex items-center gap-2">
+            <label className="cursor-pointer rounded-lg px-2 py-1 text-[12px] text-gray-500 hover:bg-black/[0.04] dark:text-[#a1a1a6]">
+              导入资料
+              <input type="file" accept=".pdf,.txt,.md,.markdown,application/pdf,text/plain,text/markdown" className="sr-only" onChange={(event) => void importText(event)} disabled={status === 'loading' || !!loadError || conflict} />
+            </label>
             <span
               role="status"
               className="text-[11px] text-gray-400 dark:text-[#8e8e93]"
@@ -212,6 +250,7 @@ export function KnowledgeNotePane({
           </div>
         </div>
 
+        {importError ? <p role="alert" className="mt-1 text-[12px] text-[#ff3b30]">{importError}</p> : null}
         <div className="mt-2 flex min-h-0 flex-1 flex-col">
           {conflict ? (
             <div

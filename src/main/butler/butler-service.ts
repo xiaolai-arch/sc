@@ -237,6 +237,7 @@ export class ButlerServiceImpl implements ButlerService {
           const result = await this.runTool(call, context, permissions);
           if (!result.ok) lastToolFailure = call.name;
           this.finishToolStep(step, result, call.name);
+          addReadKnowledgeReference(references, call, result, context.workspaceId);
           await this.linkCreatedWorkspace(call, result, context, conversation);
           messages.push({
             role: 'tool',
@@ -420,6 +421,9 @@ export class ButlerServiceImpl implements ButlerService {
             lastToolFailure = call.name;
           }
           this.finishToolStep(step, result, call.name);
+          if (addReadKnowledgeReference(references, call, result, context.workspaceId)) {
+            onEvent({ type: 'references', items: [...references] });
+          }
           onEvent({
             type: 'tool-result',
             id: call.id,
@@ -803,6 +807,23 @@ export class ButlerServiceImpl implements ButlerService {
       ...(usage ? { usage } : {})
     };
   }
+}
+
+/** Add only successful reads; the reference opens the actual topic in the UI. */
+function addReadKnowledgeReference(
+  references: ButlerReference[], call: ModelToolCall, result: ButlerToolResult, workspaceId?: string
+): boolean {
+  if (call.name !== 'read_knowledge_note' || !result.ok) return false;
+  try {
+    const parsed = JSON.parse(result.content) as { result?: { topicId?: unknown; title?: unknown; content?: unknown; offset?: unknown } };
+    const note = parsed.result;
+    if (!note || typeof note.topicId !== 'string' || typeof note.title !== 'string' || typeof note.content !== 'string' || typeof note.offset !== 'number') return false;
+    const detail = `读取原文（从第 ${note.offset + 1} 字符）：${note.content.replace(/\s+/g, ' ').slice(0, 160)}`;
+    const existing = references.find((entry) => entry.kind === 'knowledge-topic' && entry.id === note.topicId);
+    if (existing) { existing.detail = detail; return true; }
+    references.push({ id: note.topicId, kind: 'knowledge-topic', title: note.title, detail, ...(workspaceId ? { workspaceId } : {}) });
+    return true;
+  } catch { return false; }
 }
 
 function describeModelError(

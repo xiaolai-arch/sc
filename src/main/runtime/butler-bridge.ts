@@ -34,6 +34,7 @@ export const BUTLER_TOOL_LEVELS: Readonly<Record<string, ToolBehaviorLevel>> = {
   write_note: 'confirm',
   update_task: 'confirm',
   get_memory: 'query',
+  read_knowledge_note: 'query',
   record_knowledge: 'confirm',
   schedule_revisit: 'confirm',
   record_commitment: 'confirm',

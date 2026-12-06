@@ -331,6 +331,7 @@ describe('ButlerServiceImpl replies', () => {
       'write_note',
       'update_task',
       'get_memory',
+      'read_knowledge_note',
       'record_knowledge',
       'schedule_revisit',
       'record_commitment',
@@ -1071,4 +1072,19 @@ test('routes create_practice_set tool calls to the injected practice service', a
   expect(payload.result.message).toBe(
     '已出题：极限小测（3 题，考研）· 去学习页作答，错题会自动进错题本'
   );
+});
+
+test('stream reports a knowledge note actually read by the model as an openable reference', async () => {
+  const client = new FakeModelClient([
+    { text: '', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls: [{ id: 'read-1', name: 'read_knowledge_note', arguments: { name: '课程资料' } }] },
+    { text: '根据课程资料，太阳是恒星。', usage: { inputTokens: 1, outputTokens: 1 } }
+  ]);
+  const topic = { id: 'topic-1', name: '课程资料', aliases: [], status: 'learning' as const, summary: '', evidence: [], createdAt: '', updatedAt: '' };
+  const knowledge = { list: async () => [topic], getNote: async () => ({ topicId: 'topic-1', body: '太阳是恒星。', updatedAt: '' }) } as unknown as import('../../src/shared/knowledge').KnowledgeService;
+  const events: import('../../src/shared/butler-stream').ButlerStreamEvent[] = [];
+  await makeService(client, new MemoryWorkspaceService(), { knowledgeService: knowledge }).stream({ workspaceId: 'ws-exam', message: '依据课程资料讲解' }, (event) => events.push(event));
+  const references = events.filter((event) => event.type === 'references').at(-1);
+  expect(references?.type).toBe('references');
+  if (references?.type !== 'references') throw new Error('missing references');
+  expect(references.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'topic-1', kind: 'knowledge-topic', title: '课程资料', detail: expect.stringContaining('太阳是恒星') })]));
 });

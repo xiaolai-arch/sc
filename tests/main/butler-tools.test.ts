@@ -2158,3 +2158,18 @@ test('the commitment write tools are gated by write permissions', async () => {
   expect(result.ok).toBe(false);
   expect(result.content).toContain('仅可查看');
 });
+
+test('reads a scoped knowledge note in bounded segments without modifying it', async () => {
+  const sample: KnowledgeTopic = { id: 'topic-1', name: '资料', aliases: [], status: 'learning', summary: '', evidence: [], createdAt: '', updatedAt: '' };
+  const list = vi.fn(async () => [sample]);
+  const knowledge = knowledgeStub({ list, getNote: async () => ({ topicId: 'topic-1', body: 'a'.repeat(12005), updatedAt: '' }) });
+  const tool = createButlerTools().find((entry) => entry.name === 'read_knowledge_note')!;
+  const result = await tool.execute({ name: '资料' }, { ...context, knowledge }) as { content: string; nextOffset: number; title: string };
+  expect(list).toHaveBeenCalledWith('ws-exam');
+  expect(result.title).toBe('资料');
+  expect(result.content).toHaveLength(12000);
+  expect(result.nextOffset).toBe(12000);
+  const last = await tool.execute({ name: '资料', offset: result.nextOffset }, { ...context, knowledge }) as { content: string; nextOffset: number | null };
+  expect(last.content).toBe('aaaaa');
+  expect(last.nextOffset).toBeNull();
+});

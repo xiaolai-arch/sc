@@ -262,8 +262,8 @@ test('管家工具全部经网关注册为薄包装，标级表与新增工具�
   const gateway = new ToolGateway();
   registerButlerTools(gateway);
   const legacy = createButlerTools();
-  expect(legacy).toHaveLength(20); // 19 旧 + reschedule_commitment（spec P3/P4 收敛批）
-  expect(gateway.names()).toHaveLength(23); // 20 旧 + plan_preview + commit_plan + weekly_review
+  expect(legacy).toHaveLength(21); // 19 旧 + reschedule_commitment + read_knowledge_note
+  expect(gateway.names()).toHaveLength(24); // 21 旧 + plan_preview + commit_plan + weekly_review
   const definitions = new Map<string, GatewayToolDefinitionView>(
     gateway.definitions().map((definition) => [definition.name, definition])
   );
@@ -283,6 +283,8 @@ test('管家工具全部经网关注册为薄包装，标级表与新增工具�
   // 场景二/三（P4 批）：改期是确认级；周总结是只读查询级。
   expect(definitions.get('reschedule_commitment')?.level).toBe('confirm');
   expect(definitions.get('weekly_review')?.level).toBe('query');
+  // 按主题读取资料原文（零写盘）：只读查询级。
+  expect(definitions.get('read_knowledge_note')?.level).toBe('query');
 });
 
 test('薄包装委托同一实现函数：plan_workspace 别名条目调用旧执行体', async () => {

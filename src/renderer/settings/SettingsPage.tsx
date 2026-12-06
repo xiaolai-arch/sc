@@ -1965,18 +1965,24 @@ export function SettingsPage({
             </div>
           </Card>
 
-          <Card id="settings-launch">
-            <h3 className="text-[17px] font-semibold tracking-tight text-black dark:text-[#f5f5f7]">启动</h3>
-            <label className="mt-4 flex min-h-11 items-center gap-3 text-sm font-medium text-gray-500 dark:text-[#a1a1a6]">
-              <input
-                type="checkbox"
-                checked={launchAtLogin}
-                onChange={(event) => setLaunchAtLogin(event.target.checked)}
-                className="h-5 w-5 rounded-[4px] accent-[#0071e3]"
-              />
-              开机自启
-            </label>
-          </Card>
+          {/* The web server has no login item to offer: it runs for as long as
+              the terminal that started it does. */}
+          {window.studyCoachSurface === 'web' ? null : (
+            <Card id="settings-launch">
+              <h3 className="text-[17px] font-semibold tracking-tight text-black dark:text-[#f5f5f7]">
+                启动
+              </h3>
+              <label className="mt-4 flex min-h-11 items-center gap-3 text-sm font-medium text-gray-500 dark:text-[#a1a1a6]">
+                <input
+                  type="checkbox"
+                  checked={launchAtLogin}
+                  onChange={(event) => setLaunchAtLogin(event.target.checked)}
+                  className="h-5 w-5 rounded-[4px] accent-[#0071e3]"
+                />
+                开机自启
+              </label>
+            </Card>
+          )}
 
           {window.studyCoachPrototype ? (
             <div className="border-t border-gray-200 pt-6">

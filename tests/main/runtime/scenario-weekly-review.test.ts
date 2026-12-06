@@ -27,6 +27,19 @@ const now = (): Date => new Date(NOW);
 const WEEK_START = '2026-11-23';
 const WEEK_END = '2026-11-29';
 
+// The workspace service stamps its records with the wall clock, not with the
+// `now` the tools receive. Without pinning that clock to NOW the fixture's
+// "note from this week" would carry the real date, and the test would fail on
+// every run after the reviewed week — whatever the code does.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 interface Fixture {
   root: string;
   service: WorkspaceService;

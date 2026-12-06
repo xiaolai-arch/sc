@@ -269,3 +269,18 @@ test('loads the disk version when asked after a conflict', async () => {
   expect(screen.queryByText(KNOWLEDGE_NOTE_CONFLICT_MESSAGE)).not.toBeInTheDocument();
   expect(screen.getByText('已保存')).toBeInTheDocument();
 });
+
+test('imports a text file into the existing note and saves the combined draft', async () => {
+  const { saveNote } = setup();
+  await screen.findByRole('textbox', { name: '知识笔记' });
+  const file = new File([''], '材料.md', { type: 'text/markdown' });
+  Object.defineProperty(file, 'text', { value: async () => '学习资料内容' });
+  await userEvent.upload(screen.getByLabelText('导入资料'), file);
+  expect(screen.getByRole('textbox', { name: '知识笔记' })).toHaveValue(
+    '# LangGraph\n\n正文\n\n## 导入资料：材料.md\n\n学习资料内容\n'
+  );
+  await userEvent.keyboard('{Meta>}s{/Meta}');
+  await waitFor(() => expect(saveNote).toHaveBeenCalledWith(expect.objectContaining({
+    topicId: 'kt-2', body: expect.stringContaining('学习资料内容')
+  })));
+});

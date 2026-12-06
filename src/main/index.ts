@@ -1,13 +1,10 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, screen, shell } from 'electron';
-import { join, isAbsolute } from 'node:path';
-import { handleExportBackup, handleRestoreBackup } from './backup';
-import { inspectAutoBackupDirectory } from './backup-auto';
-import { recordBackupFailure, recordBackupSuccess } from './backup-state';
+import { join } from 'node:path';
+import { registerAppActions, type AppActionHost } from './app-actions';
 import { createAppContext } from './context';
 import { ConversationRunStore } from './butler/conversation-runs';
 import {
   APP_EVENT_CHANNELS,
-  APP_IPC_CHANNELS,
   CONVERSATION_EVENT_CHANNELS,
   VIDEO_NOTES_CHANNELS,
   registerIpcHandlers,
@@ -21,7 +18,6 @@ import { registerAppShortcuts } from './shortcuts';
 import { createContextScheduler, planFirstEmptyWorkspace } from './scheduler';
 import { DEFAULT_VAULT_DIRECTORY } from './settings/defaults';
 import { createElectronNotificationSink, createElectronTray, isTaskForDay } from './tray';
-import { VIDEO_EXTENSIONS } from './video-notes/media';
 import { formatLocalDate } from '../shared/date';
 import {
   DEFAULT_WINDOW_STATE,
@@ -40,6 +36,30 @@ if (userDataOverride) {
 } else {
   app.setPath('userData', join(app.getPath('appData'), 'study-coach'));
 }
+
+// The same app without its window: `npm run start:web` sets the variable,
+// a packaged build answers to `--web`. Either way the page is the product.
+const webMode = process.env['ASAKI_WEB_MODE'] === '1' || app.commandLine.hasSwitch('web');
+
+// One process per data folder. Two of them — two windows, or the window and
+// the local web server — would write the same vault, conversations and
+// settings behind each other's back. The loser says why and quits at once;
+// the one already running brings itself forward (see `second-instance`
+// below), which is the feedback a launch without a terminal can give.
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) {
+  console.error(
+    'ASAKI 没有启动：另一个 ASAKI（桌面版或本地 Web 服务）正在使用同一份数据，请先退出它。'
+  );
+  app.quit();
+}
+// The launched-again app asks the running one to come forward: the window
+// shows itself. The web server registers its own listener (it has no window
+// to show, so it opens its page instead).
+app.on('second-instance', () => {
+  if (webMode) return;
+  showWindow();
+});
 
 if (process.platform === 'win32') {
   // Keep notifications and the taskbar grouped under the same identity as the
@@ -200,6 +220,25 @@ app.whenReady().then(async () => {
     await runPiSelfTest();
     return;
   }
+  if (!primaryInstance) return;
+  if (webMode) {
+    // The page replaces the window; everything below is the desktop shell.
+    const { startWebMode } = await import('./web-mode');
+    const requestedPort = Number(process.env['ASAKI_WEB_PORT']);
+    await startWebMode({
+      userDataPath: app.getPath('userData'),
+      defaultVaultPath:
+        process.env['ASAKI_WEB_VAULT_DIR'] ||
+        join(app.getPath('documents'), DEFAULT_VAULT_DIRECTORY),
+      port:
+        Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535
+          ? requestedPort
+          : undefined,
+      openBrowser: process.env['ASAKI_WEB_NO_OPEN'] !== '1',
+      lifelinePort: Number(process.env['ASAKI_WEB_LAUNCHER_PORT']) || undefined
+    });
+    return;
+  }
   const context = await createAppContext({
     userDataPath: app.getPath('userData'),
     defaultVaultPath: join(app.getPath('documents'), DEFAULT_VAULT_DIRECTORY),
@@ -252,179 +291,31 @@ app.whenReady().then(async () => {
   );
   createWindow();
 
-  ipcMain.handle(APP_IPC_CHANNELS.exportBackup, async () => {
-    try {
-      const result = await handleExportBackup({
-        pickDirectory: async () => {
-          const options = {
-            title: '选择备份保存位置',
-            properties: ['openDirectory', 'createDirectory'] as const
-          };
-          const selection = mainWindow
-            ? await dialog.showOpenDialog(mainWindow, {
-                ...options,
-                properties: [...options.properties]
-              })
-            : await dialog.showOpenDialog({
-                ...options,
-                properties: [...options.properties]
-              });
-          return selection.canceled ? null : (selection.filePaths[0] ?? null);
-        },
-        getPaths: async () => {
-          const current = await context.settings.get();
-          return { vaultPath: current.vaultPath, userDataPath: app.getPath('userData') };
-        }
-      });
-      // The backup folder exists on disk, so the export itself succeeded even
-      // if this status write fails; the user still sees the real destination.
-      if (result !== null) {
-        await recordBackupSuccess(context.settings, result).catch(() => undefined);
-      }
-      return result;
-    } catch (error) {
-      // Best-effort: the user-facing failure below matters more than the
-      // flag, and a failed status write must not mask the export's error.
-      await recordBackupFailure(context.settings).catch(() => undefined);
-      // Same sanitized envelope as the regular IPC handlers.
-      throw new Error(serializeError(error).message);
-    }
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.restoreBackup, async () => {
-    try {
-      const result = await handleRestoreBackup({
-        pickDirectory: async () => {
-          const options = {
-            title: '选择 ASAKI 备份文件夹',
-            properties: ['openDirectory'] as const
-          };
-          const selection = mainWindow
-            ? await dialog.showOpenDialog(mainWindow, {
-                ...options,
-                properties: [...options.properties]
-              })
-            : await dialog.showOpenDialog({
-                ...options,
-                properties: [...options.properties]
-              });
-          return selection.canceled ? null : (selection.filePaths[0] ?? null);
-        },
-        getPaths: async () => {
-          const current = await context.settings.get();
-          return { vaultPath: current.vaultPath, userDataPath: app.getPath('userData') };
-        }
-      });
-      // The adoption wrote state.json behind the store's back. The running
-      // process must see the adopted settings before the renderer learns the
-      // restore succeeded — a later completeWorkspaceOnboarding would
-      // otherwise write `onboarded: true` over the in-memory defaults and lose
-      // every adopted settings field. Order matters: reload first, return second.
-      if (result !== null && result.restored.state) {
-        await context.state.reloadFromDisk();
-      }
-      return result;
-    } catch (error) {
-      throw new Error(serializeError(error).message);
-    }
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.restartApp, () => {
-    app.relaunch();
-    app.quit();
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.chooseBackupDirectory, async () => {
-    try {
-      const options = {
-        title: '选择自动备份文件夹',
-        properties: ['openDirectory', 'createDirectory'] as const
-      };
+  // Native dialogs and the shell for the actions the handler table cannot do
+  // alone (backups, pickers, opening a produced file). The local web server
+  // registers the same table with its own host.
+  const desktopActions: AppActionHost = {
+    async pickPaths({ title, properties, filters }) {
+      const options = { title, properties, ...(filters ? { filters } : {}) };
       const selection = mainWindow
-        ? await dialog.showOpenDialog(mainWindow, {
-            ...options,
-            properties: [...options.properties]
-          })
-        : await dialog.showOpenDialog({
-            ...options,
-            properties: [...options.properties]
-          });
-      return selection.canceled ? null : (selection.filePaths[0] ?? null);
-    } catch (error) {
-      throw new Error(serializeError(error).message);
-    }
-  });
-
-  // The settings card's in-app directory-validity line (item 66 P2-2): a
-  // request/response stat, not a notification — item 52 ruled out new
-  // notification channels, and this adds none.
-  ipcMain.handle(APP_IPC_CHANNELS.statBackupDirectory, async (_event, value: unknown) => {
-    if (typeof value !== 'string' || value.trim().length === 0 || !isAbsolute(value) || value.length > 4096) {
-      throw new Error('路径无效。');
-    }
-    return inspectAutoBackupDirectory(value);
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.pickVideoFiles, async () => {
-    try {
-      const options = {
-        title: '选择课程视频',
-        properties: ['openFile', 'multiSelections'] as const,
-        filters: [
-          {
-            name: '视频',
-            extensions: VIDEO_EXTENSIONS.map((extension) => extension.slice(1))
-          },
-          { name: '所有文件', extensions: ['*'] }
-        ]
-      };
-      const selection = mainWindow
-        ? await dialog.showOpenDialog(mainWindow, {
-            ...options,
-            properties: [...options.properties]
-          })
-        : await dialog.showOpenDialog({ ...options, properties: [...options.properties] });
-      return selection.canceled ? null : selection.filePaths;
-    } catch (error) {
-      throw new Error(serializeError(error).message);
-    }
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.pickOutputDirectory, async () => {
-    try {
-      const options = {
-        title: '选择笔记输出文件夹',
-        properties: ['openDirectory', 'createDirectory'] as const
-      };
-      const selection = mainWindow
-        ? await dialog.showOpenDialog(mainWindow, {
-            ...options,
-            properties: [...options.properties]
-          })
-        : await dialog.showOpenDialog({ ...options, properties: [...options.properties] });
-      return selection.canceled ? null : (selection.filePaths[0] ?? null);
-    } catch (error) {
-      throw new Error(serializeError(error).message);
-    }
-  });
-
-  ipcMain.handle(VIDEO_NOTES_CHANNELS.pickVideoFolder, async () => {
-    try {
-      const options = {
-        title: '选择课程视频文件夹',
-        properties: ['openDirectory'] as const
-      };
-      const selection = mainWindow
-        ? await dialog.showOpenDialog(mainWindow, {
-            ...options,
-            properties: [...options.properties]
-          })
-        : await dialog.showOpenDialog({ ...options, properties: [...options.properties] });
-      return selection.canceled ? null : (selection.filePaths[0] ?? null);
-    } catch (error) {
-      throw new Error(serializeError(error).message);
-    }
-  });
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      return selection.canceled ? [] : selection.filePaths;
+    },
+    getPaths: async () => {
+      const current = await context.settings.get();
+      return { vaultPath: current.vaultPath, userDataPath: app.getPath('userData') };
+    },
+    adoptRestoredState: async () => {
+      await context.state.reloadFromDisk();
+    },
+    restart: () => {
+      app.relaunch();
+      app.quit();
+    },
+    openPath: (path) => shell.openPath(path)
+  };
+  registerAppActions(ipcMain, desktopActions, context.settings);
 
   // Push throttled queue snapshots to every open window.
   const unsubscribeJobs = context.videoJobs.onChanged((jobs) => {
@@ -433,13 +324,6 @@ app.whenReady().then(async () => {
         window.webContents.send(VIDEO_NOTES_CHANNELS.jobsChanged, jobs);
       }
     }
-  });
-
-  ipcMain.handle(APP_IPC_CHANNELS.openPath, async (_event, value: unknown) => {
-    if (typeof value !== 'string' || value.trim().length === 0 || value.length > 4096) {
-      throw new Error('路径无效。');
-    }
-    return shell.openPath(value);
   });
 
   const shortcuts = registerAppShortcuts(globalShortcut, [
