@@ -374,3 +374,58 @@ test('submitReview never writes a task nextStep — the two duties stay separate
   expect(stored?.nextStep).toBe('先翻特征值那节');
   expect(stored?.status).toBe('pending');
 });
+
+/**
+ * `createTask` 的 `createdNew` 标志（复核 2/4 裁定：显式标志，不许调用方推断）。
+ * 三条 return 路径必须都如实标记，漏一条它就是新的谎报源：
+ * ① 新建写入 → true；② 同日命中（records.find）→ false；
+ * ③ 跨日命中（readAllTaskRecords(...).find）→ false。
+ */
+test('createTask 的 createdNew 覆盖新建 / 同日命中 / 跨日命中三条路径', async () => {
+  const service = createWorkspaceService(root, { seed: false });
+  const workspace = await service.createWorkspace({
+    name: '英语',
+    kind: 'study',
+    goal: '流利读外刊',
+    description: ''
+  });
+  const input = {
+    workspaceId: workspace.id,
+    title: '读一篇外刊',
+    subject: '英语',
+    durationMin: 10,
+    acceptance: '读完',
+    planId: 'runtime:r1:2026-11-28',
+    planItemId: '1'
+  };
+
+  // ① 新建写入。startAt 让任务归档在 11-28 的任务文件里，due 是 11-29。
+  const written = await service.createTask({
+    ...input,
+    due: '2026-11-29',
+    startAt: '2026-11-28T09:30'
+  });
+  expect(written.createdNew).toBe(true);
+
+  // ② 同日命中：同一身份、同一个归档日（11-28 那个文件）→ 走 records.find。
+  const sameDay = await service.createTask({
+    ...input,
+    due: '2026-11-29',
+    startAt: '2026-11-28T09:30'
+  });
+  expect(sameDay.createdNew).toBe(false);
+  expect(sameDay.id).toBe(written.id);
+
+  // ③ 跨日命中：新提交归档到 12-01 那个文件（文件里没有），必须回落到
+  //    readAllTaskRecords 全 workspace 查找才找得到 11-28 里那条 → false。
+  const crossDay = await service.createTask({ ...input, due: '2026-12-01' });
+  expect(crossDay.createdNew).toBe(false);
+  expect(crossDay.id).toBe(written.id);
+
+  // 全程只有一条任务，且没有凭空多出 12-01 的任务文件。
+  const snapshot = await service.getWorkspaceSnapshot(workspace.id);
+  expect(snapshot.tasks).toHaveLength(1);
+  expect((await walkFiles(join(root, 'workspaces', workspace.id, 'tasks'))).sort()).toEqual([
+    join(root, 'workspaces', workspace.id, 'tasks', '2026-11-28.md')
+  ]);
+});

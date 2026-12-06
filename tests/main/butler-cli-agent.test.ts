@@ -1,6 +1,7 @@
 import type {
   CreateNoteInput,
   CreateTaskInput,
+  CreateTaskResult,
   CreateWorkspaceInput,
   MemoryItem,
   Reminder,
@@ -77,14 +78,14 @@ class CliWorkspaceService implements WorkspaceService {
     };
   }
 
-  async createTask(input: CreateTaskInput): Promise<WorkspaceTask> {
+  async createTask(input: CreateTaskInput): Promise<CreateTaskResult> {
     const task: WorkspaceTask = {
       id: `t${this.tasks.length + 1}`,
       ...input,
       status: 'pending'
     };
     this.tasks.push(task);
-    return task;
+    return { ...task, createdNew: true };
   }
 
   async updateWorkspaceTask(input: UpdateWorkspaceTaskInput): Promise<WorkspaceTask> {

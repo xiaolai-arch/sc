@@ -60,6 +60,8 @@ interface Fixture {
   root: string;
   service: WorkspaceService;
   workspaceId: string;
+  /** 项目自身的目标句柄；计划任务带 goalId 时指的就是它（用户可见「目标：…」）。 */
+  goalId: string | undefined;
   availability: ReturnType<typeof createAvailabilityService>;
   commitments: ReturnType<typeof createCommitmentService>;
   dispose(): Promise<void>;
@@ -83,6 +85,7 @@ async function makeFixture(options: { busyToday?: boolean } = {}): Promise<Fixtu
     root,
     service,
     workspaceId: created.id,
+    goalId: created.goalId,
     availability,
     commitments,
     async dispose(): Promise<void> {
@@ -169,11 +172,42 @@ function collect(controller: RunController, runId: string): {
  * - ISO 时间戳（含毫秒，可带 Z）：任务/工作区的 created/updated 等；
  * - 随机 id：`<前缀>-<8位hex>`（ws-… / t-… / cm-… 等，randomUUID 前 8 位）。
  * 日期（YYYY-MM-DD，无时间部分）不是随机值——保留不动。
+ *
+ * 另外只抹任务上的**内部幂等身份** planId / planItemId：验收 27（item 74）让 Pi
+ * 的 `commit_plan` 带 `runtime:<runId>` 幂等键走领域查重，这两个键因此出现在 Pi
+ * 建的任务上，而 Legacy 的 `plan_workspace` 无运行身份、不带。**goalId 不抹**
+ * ——它是用户可见的（ProjectSections 渲染「目标：…」小标签），两条路径的差异
+ * 在场景一用例里显式断言，不靠注释、更不靠归一化。
+ *
+ * 此处只允许抹内部幂等身份，任何用户可见字段都不许抹——抹掉等于给对拍开永久盲区。
  */
 function normalizeVaultText(raw: string): string {
   return raw
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, '<TS>')
-    .replace(/\b[a-z]+-[0-9a-f]{8}\b/g, '$1-<ID>');
+    .replace(/\b[a-z]+-[0-9a-f]{8}\b/g, '$1-<ID>')
+    .replace(/^[ \t]*(?:planId|planItemId):.*\n?/gm, '');
+}
+
+/**
+ * 把**任务文件**里任务前脸上的 goalId 行摘掉，只用于场景一的 vault 逐字对拍。
+ *
+ * 这不是归一化：`normalizeVaultText` 只抹内部幂等身份（planId/planItemId），
+ * 用户可见字段一律不抹。这里是把「Pi 有、Legacy 没有」这**一处已知差异**显式
+ * 建模，好让其余内容保持严格逐字比对；该差异由场景一用例里的两条硬断言钉死
+ * （Pi 的 goalId 等于 workspace.goalId、Legacy 没有），摘之前先断言值，别让它
+ * 变回盲区。只动 `workspaces/<id>/tasks/` 下的文件——project.md 等其它文件里
+ * 若有 goalId 一律照常比对。
+ *
+ * 导出只为让「它只摘这一行」有测试守着（见下方单元用例）：把正则放宽一点或多
+ * 摘一个字段，那 5 条对拍用例不会红，只有那条单元用例会。
+ */
+export function withoutTaskGoalId(vault: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(vault).map(([path, text]) => [
+      path,
+      path.includes('/tasks/') ? text.replace(/^[ \t]*goalId:.*\n?/gm, '') : text
+    ])
+  );
 }
 
 /** 读整个 vault 成「归一化相对路径 → 归一化正文」。journal（data/）不算 vault。 */
@@ -201,6 +235,10 @@ interface ScenarioResult {
   vault: Record<string, string>;
   /** 用户可见结果的解析读数（快照任务，业务字段；时间戳/id 已剥）。 */
   tasks: Array<Record<string, unknown>>;
+  /** 任务上的目标句柄（显式对拍用；不参与 vault 归一化，也不从快照里剥掉）。 */
+  goalIds: Array<string | undefined>;
+  /** 该次运行所在项目的 goalId（Pi 侧任务的 goalId 应当等于它）。 */
+  workspaceGoalId: string | undefined;
   tasksDirFiles: string[];
 }
 
@@ -264,6 +302,8 @@ async function runPiPlan(runId: string): Promise<ScenarioResult> {
           due: task.due,
           status: task.status
         })),
+        goalIds: snapshot.tasks.map((task) => task.goalId),
+        workspaceGoalId: fixture.goalId,
         tasksDirFiles: (await readdir(tasksDir(fixture.root, fixture.workspaceId))).sort()
       };
     } finally {
@@ -310,6 +350,8 @@ async function runLegacyPlan(runId: string): Promise<ScenarioResult> {
           due: task.due,
           status: task.status
         })),
+        goalIds: snapshot.tasks.map((task) => task.goalId),
+        workspaceGoalId: fixture.goalId,
         tasksDirFiles: (await readdir(tasksDir(fixture.root, fixture.workspaceId))).sort()
       };
     } finally {
@@ -320,6 +362,95 @@ async function runLegacyPlan(runId: string): Promise<ScenarioResult> {
   }
 }
 
+/**
+ * 守门用例：`withoutTaskGoalId` 的规则是**两半**——只摘 `goalId` 这一个键、
+ * 只摘 `tasks/` 下这一批文件。两半各自都要有能红的变异，所以下面分别做了
+ * 变异 A（正则放宽成 `(?:goalId|cue)`）与变异 B（去掉路径守卫、所有文件都摘），
+ * 两条都会让本用例红（原文见交付报告）。少了任何一半，规则就有一半没人守。
+ */
+test('守门：withoutTaskGoalId 只摘 tasks/ 下的 goalId 行，其它键与其它文件一律不碰', () => {
+  const tasksText = [
+    '---',
+    'type: plan',
+    'date: 2026-11-28',
+    'tasks:',
+    '  - id: t1',
+    '    title: 读一篇外刊',
+    '    goalId: g-abc12345',
+    '    goalIds:',
+    '      - g-abc12345',
+    '    cue: 晚饭后',
+    '    subgoalId: sg-1',
+    '---'
+  ].join('\n');
+  const workspaceText = [
+    '---',
+    'type: profile',
+    'id: english',
+    'goalId: g-workspace',
+    'goal: 流利读外刊',
+    '---'
+  ].join('\n');
+
+  const input = {
+    'workspaces/english/tasks/2026-11-28.md': tasksText,
+    'workspaces/english/workspace.md': workspaceText
+  };
+  const out = withoutTaskGoalId(input);
+
+  // 摘掉的只有 tasks/ 下那一行 goalId。
+  expect(out['workspaces/english/tasks/2026-11-28.md']).not.toContain('goalId: g-abc12345');
+  // 同一文件里其它键原样保留：`goalIds`（复数）、`cue`、`subgoalId` 都不许被连带摘掉。
+  expect(out['workspaces/english/tasks/2026-11-28.md']).toContain('goalIds:');
+  expect(out['workspaces/english/tasks/2026-11-28.md']).toContain('- g-abc12345');
+  expect(out['workspaces/english/tasks/2026-11-28.md']).toContain('cue: 晚饭后');
+  expect(out['workspaces/english/tasks/2026-11-28.md']).toContain('subgoalId: sg-1');
+  // 非 tasks/ 路径一个字都不许动（workspace.md 的 goalId 保留）。
+  expect(out['workspaces/english/workspace.md']).toBe(workspaceText);
+});
+
+/** 场景一的 vault 对拍：先断言目标差异确如预期，再摘掉这一行逐字比其余。 */
+function expectPlanVaultParity(
+  pi: ScenarioResult,
+  legacy: ScenarioResult
+): void {
+  // 已知差异（用户可见的「目标：…」标签，1.3.0 起 Legacy 计划任务就没有）：
+  // Pi 建出的任务带 goalId 且等于 workspace.goalId；Legacy 的不带。
+  expect(pi.workspaceGoalId).toBeDefined();
+  expect(pi.goalIds).toHaveLength(1);
+  expect(pi.goalIds[0]).toBeDefined();
+  expect(pi.goalIds[0]).toBe(pi.workspaceGoalId);
+  expect(
+    legacy.goalIds,
+    '若产品裁定 Legacy 也补 goalId（B 方案），改这两条断言；这是设计变更，不是 bug'
+  ).toEqual([undefined]);
+  // 摘掉任务文件里的 goalId 行后，两个 vault 逐字一致；任何其它差别都现形。
+  expect(withoutTaskGoalId(pi.vault)).toEqual(withoutTaskGoalId(legacy.vault));
+}
+
+test('对拍·场景一：目标句柄（goalId，用户可见「目标：…」标签）Pi 有、Legacy 没有', async () => {
+  // 显式锁两条引擎路径的数据面差异，别让「vault 一致」把它盖过去（归一化只抹
+  // 内部幂等身份 planId/planItemId，goalId 不抹；这里在快照读数上直接断言）。
+  const [legacy, pi] = await Promise.all([
+    runLegacyPlan('run-goal-legacy'),
+    runPiPlan('run-goal-pi')
+  ]);
+  expect(legacy.state).toBe('completed');
+  expect(pi.state).toBe('completed');
+  // Pi：任务带 goalId 且等于 workspace.goalId（createTask 在 planId + planItemId
+  // 齐备时自动补）。Legacy：plan_workspace 不带 planId → 不补 → 没有目标标签。
+  // 这是 1.3.0 起就有的行为（spec 决策 8：两条路径数据面差异是有意设计），
+  // 不是 item 74 引入的——别再当 bug 修。
+  expect(pi.workspaceGoalId).toBeDefined();
+  expect(pi.goalIds).toHaveLength(1);
+  expect(pi.goalIds[0]).toBeDefined();
+  expect(pi.goalIds[0]).toBe(pi.workspaceGoalId);
+  expect(
+    legacy.goalIds,
+    '若产品裁定 Legacy 也补 goalId（B 方案），改这两条断言；这是设计变更，不是 bug'
+  ).toEqual([undefined]);
+});
+
 test('对拍·场景一（排计划·满日）：Legacy 与 Pi 的最终 vault 逐字段一致，且只排 1 件 ≤10 分钟', async () => {
   const [legacy, pi] = await Promise.all([
     runLegacyPlan('run-parity-legacy'),
@@ -327,9 +458,10 @@ test('对拍·场景一（排计划·满日）：Legacy 与 Pi 的最终 vault �
   ]);
   expect(legacy.state).toBe('completed');
   expect(pi.state).toBe('completed');
-  // 最终 vault 内容逐字段一致。失败时 vitest 原样打印两边 map：
-  // 任何多余文件、缺失文件、字段值差都看得见（「别绕过去」）。
-  expect(pi.vault).toEqual(legacy.vault);
+  // vault 逐字一致——唯一已知差异是任务上的 goalId（目标标签）：Pi 带、Legacy
+  // 不带。expectPlanVaultParity 先断言这处差异确如预期，再摘掉该行比其余全部
+  // 内容；任何其它差别都现形。
+  expectPlanVaultParity(pi, legacy);
   // 落盘文件清单（tasks/<日期>.md）也一致——「写到哪天」是对拍的一部分。
   expect(pi.tasksDirFiles).toEqual(legacy.tasksDirFiles);
   // 满日规则的用户可见结果（对拍一致之外还要各自对）：只排 1 件、≤10 分钟、due=今天。

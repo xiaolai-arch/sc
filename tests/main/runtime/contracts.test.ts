@@ -429,6 +429,49 @@ test('崩溃恢复：无 run.finished 的活跃运行被显式标记中断（沿
   }
 });
 
+test('验收 24：journal 恢复幂等——二次 recover() 返回空、末行 seq 不再增长、以 run.interrupted 结尾不再追加', async () => {
+  const { journal, dispose, dir } = await makeHarness([]);
+  try {
+    // 一个未终态的 run 文件（模拟崩溃：只有 run.started）。
+    await journal.append('run-hung', {
+      runId: 'run-hung',
+      seq: 1,
+      at: now().toISOString(),
+      type: 'run.started',
+      origin: 'chat',
+      engineId: 'fake',
+      workspaceIds: []
+    });
+
+    // 第一次：返回该 runId 并追加一条 run.interrupted（seq=2）。
+    expect(await journal.recover()).toEqual(['run-hung']);
+    const afterFirst = await journal.readRun('run-hung');
+    expect(afterFirst.at(-1)).toMatchObject({
+      type: 'run.interrupted',
+      message: RUN_INTERRUPTED_MESSAGE,
+      seq: 2
+    });
+
+    // 第二次：返回空数组，且文件末行 seq 不再增长（关键断言——只断言「返回空」
+    // 会漏掉「仍然重复追加」的实现：那条实现会继续 append 一条 seq=3）。
+    expect(await journal.recover()).toEqual([]);
+    const afterSecond = await journal.readRun('run-hung');
+    expect(afterSecond).toHaveLength(afterFirst.length);
+    expect(afterSecond.at(-1)?.seq).toBe(afterFirst.at(-1)?.seq);
+
+    // 以 run.interrupted 结尾的文件不被再次追加：新进程视角（新实例无内存缓存，
+    // 只能靠文件末行判断）。
+    const nextProcess = new RunJournal({ dirPath: dir, now });
+    expect(await nextProcess.recover()).toEqual([]);
+    const afterThird = await nextProcess.readRun('run-hung');
+    expect(afterThird).toHaveLength(afterFirst.length);
+    expect(afterThird.at(-1)?.seq).toBe(afterFirst.at(-1)?.seq);
+    expect(afterThird.filter((event) => event.type === 'run.interrupted')).toHaveLength(1);
+  } finally {
+    await dispose();
+  }
+});
+
 test('start 校验：未知引擎 / 重复活跃 runId / 非法 origin / 缺统一时钟 → 抛错', async () => {
   const engine = new FakeEngine({
     steps: [{ type: 'gate', name: 'hold' }] satisfies FakeStep[]

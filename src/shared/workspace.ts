@@ -204,6 +204,23 @@ export interface WorkspaceTask {
   nextStep?: string;
   createdAt?: string;
   updatedAt?: string;
+  /**
+   * Whether THIS `createTask` call wrote a new record (`true`) or returned one
+   * already on disk because its plan-item identity (planId + planItemId +
+   * title) matched (`false`).
+   *
+   * Only ever set on the return value of `createTask`, by the code that does
+   * the writing; it is never persisted (task files have no such key, so a
+   * task read back from the vault carries `undefined`). Callers that tell the
+   * user "how many tasks were created" must count `true`s — never infer it
+   * from ids or timestamps, and never assume a returned task was new.
+   */
+  createdNew?: boolean;
+}
+
+/** Return value of `createTask`: the task plus whether this call wrote it. */
+export interface CreateTaskResult extends WorkspaceTask {
+  createdNew: boolean;
 }
 
 export interface WorkspaceNote {
@@ -514,7 +531,7 @@ export interface WorkspaceService {
   updateWorkspace?(input: UpdateWorkspaceInput): Promise<Workspace>;
   deleteWorkspace?(workspaceId: string): Promise<void>;
   getWorkspaceSnapshot(workspaceId: string): Promise<WorkspaceSnapshot>;
-  createTask(input: CreateTaskInput): Promise<WorkspaceTask>;
+  createTask(input: CreateTaskInput): Promise<CreateTaskResult>;
   updateWorkspaceTask(input: UpdateWorkspaceTaskInput): Promise<WorkspaceTask>;
   deleteTask?(input: DeleteTaskInput): Promise<void>;
   createNote(input: CreateNoteInput): Promise<WorkspaceNote>;

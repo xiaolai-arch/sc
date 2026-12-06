@@ -13,8 +13,10 @@ import type { RunEvent } from './contracts';
  * enters a RunEvent) and never secrets.
  *
  * Crash recovery follows the `ConversationRunStore` precedent: on startup, a
- * run whose file has no terminal `run.finished` line gets an explicit
- * `run.interrupted` marker appended («应用已退出，本次生成中断。»).
+ * run whose file has no terminal marker (`run.finished` or an already-appended
+ * `run.interrupted`) gets an explicit `run.interrupted` marker appended
+ * («应用已退出，本次生成中断。»). Recovery is idempotent: a second sweep over
+ * an already-marked file appends nothing (验收 24).
  */
 
 export interface RunJournalOptions {
@@ -91,9 +93,14 @@ export class RunJournal {
   }
 
   /**
-   * Startup sweep: every run whose last line is not a terminal `run.finished`
-   * gets an explicit `run.interrupted` marker (ConversationRunStore precedent).
+   * Startup sweep: every run whose last line is not a terminal marker gets an
+   * explicit `run.interrupted` marker (ConversationRunStore precedent).
    * Returns the recovered runIds.
+   *
+   * 幂等（验收 24 / spec「崩溃恢复语义」）：终态判据同时认 `run.finished` 与
+   * `run.interrupted`——否则以中断标记结尾的文件每次启动都会再追加一条 marker，
+   * 恢复不幂等，日志失真。判据只看文件末行（新进程没有内存缓存），所以同一
+   * 实现天然覆盖「同一实例二次调用」与「重启后再调用」两种情形。
    */
   async recover(): Promise<string[]> {
     let fileNames: string[];
@@ -108,7 +115,8 @@ export class RunJournal {
       const runId = fileName.replace(/\.jsonl$/, '');
       const events = await this.readRun(runId);
       const last = events[events.length - 1];
-      if (last?.type === 'run.finished') continue;
+      // 终态 = run.finished 或 run.interrupted（后者是本方法上一次追加的标记）。
+      if (last?.type === 'run.finished' || last?.type === 'run.interrupted') continue;
       const marker: RunEvent = {
         runId,
         seq: (last?.seq ?? 0) + 1,

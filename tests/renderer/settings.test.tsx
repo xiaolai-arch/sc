@@ -756,6 +756,90 @@ test('re-expanding the API panel still clears an existing key', async () => {
   await waitFor(() => expect(setKey).toHaveBeenCalledWith(''));
 });
 
+// 验收 29（item 74）：设置页两句数据去向文案，逐字照 spec「设置页数据去向文案」表。
+// 第一句当且仅当所选 provider 走远端（anthropic / openai-compatible）；ollama
+// 是本机 127.0.0.1、local-cli 是本机子进程——不渲染（别用「非 local-cli」近似）。
+// 第二句当且仅当 local-cli && nativeTools === true。
+const REMOTE_DATA_NOTICE =
+  '使用该模型时，对话内容与所选项目的片段会发送到其服务方';
+const NATIVE_TOOLS_DATA_NOTICE =
+  '该模式允许 CLI 自行读写本库与联网，不受片段边界约束';
+
+test('验收 29①：anthropic provider 时高级面板展开可见第一句数据去向文案', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue(settings),
+    updateSettings: vi.fn(),
+    setApiKey: vi.fn()
+  } as never;
+
+  render(<SettingsPage onClose={() => {}} />);
+  // API provider 默认展开高级面板（load 时 apiAdvancedOpen = kind !== 'local-cli'）。
+  expect(await screen.findByLabelText('API Key')).toBeInTheDocument();
+  expect(screen.getByText(REMOTE_DATA_NOTICE)).toBeInTheDocument();
+});
+
+test('验收 29②：openai-compatible provider 时可见第一句数据去向文案', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue({
+      ...settings,
+      provider: { kind: 'openai-compatible' as const, baseURL: 'https://api.example.com/v1', model: 'gpt-5' }
+    }),
+    updateSettings: vi.fn(),
+    setApiKey: vi.fn()
+  } as never;
+
+  render(<SettingsPage onClose={() => {}} />);
+  expect(await screen.findByLabelText('Base URL')).toBeInTheDocument();
+  expect(screen.getByText(REMOTE_DATA_NOTICE)).toBeInTheDocument();
+});
+
+test('验收 29③：ollama（本机 127.0.0.1）不出现第一句数据去向文案', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue({
+      ...settings,
+      provider: { kind: 'ollama' as const, baseURL: 'http://127.0.0.1:11434/v1', model: 'llama3.2' }
+    }),
+    updateSettings: vi.fn(),
+    setApiKey: vi.fn()
+  } as never;
+
+  render(<SettingsPage onClose={() => {}} />);
+  expect(await screen.findByLabelText('Base URL')).toBeInTheDocument();
+  expect(screen.queryByText(REMOTE_DATA_NOTICE)).not.toBeInTheDocument();
+});
+
+test('验收 29④：local-cli + nativeTools=true 时可见第二句数据去向文案', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue({
+      ...settings,
+      provider: { kind: 'local-cli' as const, agent: 'claude' as const, command: 'claude', nativeTools: true }
+    }),
+    updateSettings: vi.fn(),
+    setApiKey: vi.fn()
+  } as never;
+
+  render(<SettingsPage onClose={() => {}} />);
+  expect(await screen.findByLabelText('使用 CLI 原生工具')).toBeChecked();
+  expect(screen.getByText(NATIVE_TOOLS_DATA_NOTICE)).toBeInTheDocument();
+  // 本机子进程：第一句不渲染。
+  expect(screen.queryByText(REMOTE_DATA_NOTICE)).not.toBeInTheDocument();
+});
+
+test('验收 29⑤：local-cli + nativeTools 关闭时不出现第二句数据去向文案', async () => {
+  window.studyCoach = {
+    getSettings: vi.fn().mockResolvedValue({
+      ...settings,
+      provider: { kind: 'local-cli' as const, agent: 'codex' as const, command: 'codex' }
+    }),
+    updateSettings: vi.fn(),
+    setApiKey: vi.fn()
+  } as never;
+
+  render(<SettingsPage onClose={() => {}} />);
+  expect(await screen.findByLabelText('使用 CLI 原生工具')).not.toBeChecked();
+  expect(screen.queryByText(NATIVE_TOOLS_DATA_NOTICE)).not.toBeInTheDocument();
+});
+
 test('settings group anchors still resolve to live sections', async () => {
   window.studyCoach = {
     getSettings: vi.fn().mockResolvedValue(settings),

@@ -7,6 +7,7 @@ import {
 import type {
   CreateNoteInput,
   CreateTaskInput,
+  CreateTaskResult,
   CreateWorkspaceInput,
   MemoryItem,
   Reminder,
@@ -184,7 +185,7 @@ class FakeWorkspaceService implements WorkspaceService {
     throw new Error('not used');
   }
 
-  async createTask(_input: CreateTaskInput): Promise<WorkspaceTask> {
+  async createTask(_input: CreateTaskInput): Promise<CreateTaskResult> {
     throw new Error('not used');
   }
 

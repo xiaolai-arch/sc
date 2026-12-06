@@ -171,22 +171,67 @@ export function buildCommitPlanTool(): GatewayToolEntry {
         const acceptance = requiredString(row, 'acceptance');
         return { title, subject, durationMin, acceptance };
       });
-      const created: unknown[] = [];
-      for (const task of tasks) {
+      // 幂等键（验收 27）：同一次运行的重试必须命中领域层查重，而不是重复建
+      // 任务。键写进 `planId = runtime:<runId>:<due>`、`planItemId = 任务序号`——
+      // `create-workspace-service.ts` 的 `createTask` 只有两字段都带才查重，
+      // 命中即返回已有任务（判据是该 planId + planItemId + 标题）。
+      //
+      // **键必须带日期**：那条查重是**全 workspace 跨日期**查找（服务注释：
+      // 「The duplicate may live on another date」）。键若只有 runId，同一次运行
+      // 里逐日提交同样的题目时，第二天会命中第一天那条、直接 return——任务丢失，
+      // 而本工具还照报 `created: N`。「帮我排这周」是正常路径，不是重试边界。
+      //
+      // 分层（写清，别日后当 bug 修）：网关 per-run 去重管「同 run 同参不重复
+      // 执行」，本键管「同 run 里那条写入已经被提交、重试不该再建一条」——
+      // 崩溃重试、撤销后重来都落在这一层。跨运行不幂等（同内容两个 run 各建
+      // 各的），触发点与形态见 spec「commit_plan 幂等键」。
+      //
+      // 实测语义（旧注释两处方向写反，按实测改正）：同 run **同日改标题** → 建
+      // 出第二条；同 run **改日期同标题** → 是另一天的一件事，各建各的。
+      //
+      // **改期时不许动 planId**——它是计划出处的原始身份，不是当前日期的投影。
+      // 服务那句「The duplicate may live on another date (rescheduled, …)」说明
+      // 跨日期查找本来就是为「改期后重试」设计的：任务改期后 planId 里仍刻着
+      // 原计划日期，只要重试带的还是原日期就能命中。若哪天有人在
+      // `updateWorkspaceTask` 里顺手把 planId 按新日期重写，这道保护立刻断掉、
+      // 改期后的重试会建出第二条。
+      //
+      // 以上每条都有用例支撑（`tests/main/runtime/plan-idempotency.test.ts`）：
+      // 同日重试 →「同一 runId……调两次同参」；逐日排计划 →「同 run 两天同标题」；
+      // 多题目不合并 →「同 run 同日不同标题」；改期后重试 →「建→改期→同参重试」。
+      // 后者的红法：把 planId 拼成不含 `due`，或让 `updateWorkspaceTask` 改写
+      // planId，该用例必红。
+      const planId =
+        context.runId !== undefined ? `runtime:${context.runId}:${due}` : undefined;
+      // 「新建」只数真正写入的记录：`createTask` 命中领域查重时返回已有任务且
+      // `createdNew === false`。若照样把它计进 `created`，模型就会对用户说「已
+      // 创建 2 个任务」而磁盘一条没动——与「失败不说成功」是同一条原则的镜像。
+      const results: unknown[] = [];
+      let reused = 0;
+      for (const [index, task] of tasks.entries()) {
         throwIfAborted(context.signal);
-        created.push(
-          await context.workspace.createTask({
-            workspaceId,
-            title: task.title,
-            subject: task.subject,
-            durationMin: task.durationMin,
-            acceptance: task.acceptance,
-            due
-          })
-        );
+        const result = await context.workspace.createTask({
+          workspaceId,
+          title: task.title,
+          subject: task.subject,
+          durationMin: task.durationMin,
+          acceptance: task.acceptance,
+          due,
+          ...(planId !== undefined ? { planId } : {}),
+          ...(planId !== undefined ? { planItemId: String(index + 1) } : {})
+        });
+        results.push(result);
+        if (result.createdNew === false) reused += 1;
       }
       throwIfAborted(context.signal);
-      return { workspaceId, date: due, created: created.length, tasks: created };
+      return {
+        workspaceId,
+        date: due,
+        // 新建条数（真实写入）与沿用条数（命中领域查重、磁盘未动）分开报。
+        created: results.length - reused,
+        reused,
+        tasks: results
+      };
     }
   };
 }

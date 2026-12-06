@@ -6,6 +6,7 @@ import type {
   CreateNoteInput,
   CreateReminderInput,
   CreateTaskInput,
+  CreateTaskResult,
   CreateWorkspaceInput,
   DeleteNoteInput,
   DeleteReminderInput,
@@ -486,7 +487,7 @@ export function createWorkspaceService(
       return { workspace, tasks, notes, memory, reminders };
     },
 
-    async createTask(input: CreateTaskInput): Promise<WorkspaceTask> {
+    async createTask(input: CreateTaskInput): Promise<CreateTaskResult> {
       await ensureVault();
       const workspaceId = requireString(input?.workspaceId, 'Workspace id');
       await readWorkspaceOrThrow(workspaceId);
@@ -530,7 +531,12 @@ export function createWorkspaceService(
       };
       const date = startAt?.slice(0, 10) ?? due ?? formatLocalDate(new Date());
       let saved = record;
-      await runExclusively(async () => {
+      // 是否新建：**由写盘这段的每一条 return 路径各自表态**，结果类型
+      // `Promise<boolean>` 负责强制。这比「变量 + 注释」硬：漏标一条分支会写成
+      // 裸 `return;`，在 `Promise<boolean>` 里是编译错误（TS2322），编译期就挡住，
+      // 不用等测试。别改成「变量给默认值 + 末尾强转」——那会把漏标悄悄变成
+      // false，守卫失效（实测：默认值或 `=== true` 强转都不会报错）。
+      const createdNew = await runExclusively(async (): Promise<boolean> => {
         // A task derived from a long-plan item serves its project's goal. The
         // handle is resolved (and, for an older project file, minted once) here
         // so concurrent adds cannot mint two different goals.
@@ -559,6 +565,14 @@ export function createWorkspaceService(
         // today's overview and the plan page): return the task already there.
         // The duplicate may live on another date (rescheduled, or added with a
         // different due date), so search the whole workspace.
+        //
+        // `createdNew` is decided **here**, in the code that chooses whether to
+        // write — it is the only honest source for "did this call create the
+        // task". Inferring it at the caller from ids or timestamps would keep
+        // compiling if this block ever started returning fresh ids on a hit,
+        // and the lie would come back silently. Every branch below states its
+        // own answer; the `Promise<boolean>` return type makes a silent
+        // fall-through a compile error.
         if (record.planId !== undefined && record.planItemId !== undefined) {
           const matches = (entry: TaskRecord): boolean =>
             entry.planId === record.planId &&
@@ -566,16 +580,27 @@ export function createWorkspaceService(
             // One plan day holds several task lines; each line is its own
             // item, so the title is part of the identity.
             entry.title.trim() === record.title.trim();
+          // ② same-date hit and ③ cross-date hit are distinct returns; both are
+          // "reused", and both must state it, not just the same-file one.
           const here = records.find(matches);
-          saved = here ?? (await readAllTaskRecords(workspaceId)).find(matches) ?? record;
-          if (saved !== record) return;
+          if (here !== undefined) {
+            saved = here;
+            return false;
+          }
+          const elsewhere = (await readAllTaskRecords(workspaceId)).find(matches);
+          if (elsewhere !== undefined) {
+            saved = elsewhere;
+            return false;
+          }
         }
+        // ① the only path that writes: report it as new.
         await writeFileAtomic(
           taskFile(vaultRoot, workspaceId, date),
           serializeTaskFile(date, [...records, record])
         );
+        return true;
       });
-      return toWorkspaceTask(saved, workspaceId);
+      return { ...toWorkspaceTask(saved, workspaceId), createdNew };
     },
 
     async updateWorkspaceTask(input: UpdateWorkspaceTaskInput): Promise<WorkspaceTask> {

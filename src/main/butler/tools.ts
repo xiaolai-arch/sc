@@ -56,6 +56,13 @@ export interface ButlerToolContext {
    * (tests, internal jobs) already decided the tool may run.
    */
   permissions?: AgentPermissions;
+  /**
+   * Run id when this tool call belongs to a Runtime run (`commit_plan` uses it
+   * to derive the domain-layer idempotency key `runtime:<runId>:<due>`, which is
+   * what keeps a same-run retry from writing the plan twice). Absent on the
+   * Legacy path, which has no run identity (see plan-tools.ts).
+   */
+  runId?: string;
   now: () => Date;
   /** Stop generation must prevent starting or continuing tool work. */
   signal?: AbortSignal;

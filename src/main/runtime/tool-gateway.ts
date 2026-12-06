@@ -420,7 +420,13 @@ export class ToolGateway {
         }
         try {
           try {
-            const result = await tool.execute(args, options.butler);
+            // 本次调用归属的 run 显式传给执行体：`commit_plan` 据此派生领域层
+            // 幂等键 `runtime:<runId>:<due>`（验收 27）。运行上下文里的 runId 若与
+            // 会话 runId 不同，以会话为准——工具不能自己声称属于另一次运行。
+            const result = await tool.execute(
+              args,
+              options.butler ? { ...options.butler, runId } : options.butler
+            );
             if (options.signal?.aborted || aborted) {
               // Cancel may land while a slow tool is in flight: the service may
               // have run, but without a post-cancel receipt there is no commit.

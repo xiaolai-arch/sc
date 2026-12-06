@@ -94,6 +94,15 @@ const cliModelOriginLabels: Record<LocalCliModelOption['origin'], string> = {
 
 const CUSTOM_MODEL_VALUE = '__custom__';
 
+/**
+ * 设置页数据去向文案（spec「设置页数据去向文案」，2026-11-28 主人裁定 A：
+ * 两句缺一不可）。渲染条件必须是精确条件——第一句只对**远端** provider
+ * （anthropic / openai-compatible）；ollama 默认走本机 127.0.0.1、local-cli
+ * 是本机子进程，都不是远端，**不能**用「非 local-cli」近似（会把 ollama 误报）。
+ */
+const REMOTE_DATA_NOTICE = '使用该模型时，对话内容与所选项目的片段会发送到其服务方';
+const NATIVE_TOOLS_DATA_NOTICE = '该模式允许 CLI 自行读写本库与联网，不受片段边界约束';
+
 /** Four questions a settings page must answer, with a jump to each answer. */
 const SETTINGS_GROUPS: Array<{ label: string; target: string }> = [
   { label: '本机 AI', target: 'settings-model-section' },
@@ -1294,6 +1303,11 @@ export function SettingsPage({
                     <span className="mt-1 block text-xs text-gray-500 dark:text-[#8e8e93]">
                       让 CLI 在 vault 中直接读文件、改笔记、运行命令和使用联网工具；关闭时只把它当成一次性文本模型，并在临时目录中运行。
                     </span>
+                    {cliNativeTools ? (
+                      <span className="mt-1 block text-xs text-[#d70015] dark:text-[#ff7b72]">
+                        {NATIVE_TOOLS_DATA_NOTICE}
+                      </span>
+                    ) : null}
                   </span>
                 </label>
                 <details className="rounded-xl border border-black/[0.06] px-3 py-2 text-sm text-gray-500 dark:border-white/[0.08] dark:text-[#a1a1a6] md:col-span-2">
@@ -1356,6 +1370,15 @@ export function SettingsPage({
               </summary>
               {apiAdvancedOpen ? (
                 <div className="mt-3 grid gap-5 md:grid-cols-2">
+                  {kind === 'anthropic' || kind === 'openai-compatible' ? (
+                    <p
+                      className="text-sm leading-6 text-gray-500 dark:text-[#a1a1a6] md:col-span-2"
+                      // 验收 29①②：仅远端 provider 的数据去向说明（ollama 本机、
+                      // local-cli 子进程都不渲染——精确条件，不用近似）。
+                    >
+                      {REMOTE_DATA_NOTICE}
+                    </p>
+                  ) : null}
                   <div>
                     <Label htmlFor="settings-provider">提供商</Label>
                     <Select

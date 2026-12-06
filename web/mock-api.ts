@@ -24,6 +24,7 @@ import type {
   UpdateWorkspaceInput,
   UpdateWorkspaceNoteInput,
   UpdateWorkspaceTaskInput,
+  CreateTaskResult,
   Workspace,
   WorkspaceNote,
   WorkspaceSnapshot,
@@ -2275,7 +2276,7 @@ export function createMockApi(
       });
     },
 
-    async createTask(input: CreateTaskInput): Promise<WorkspaceTask> {
+    async createTask(input: CreateTaskInput): Promise<CreateTaskResult> {
       requireWorkspace(input.workspaceId);
       if (input.planId && input.planItemId) {
         const duplicate = state.tasks.find(
@@ -2284,7 +2285,9 @@ export function createMockApi(
             entry.planItemId === input.planItemId &&
             entry.title.trim() === input.title.trim()
         );
-        if (duplicate) return structuredClone(duplicate);
+        // Mirrors the real service: a hit returns the stored task flagged as
+        // reused, so callers can tell "created" from "already there".
+        if (duplicate) return { ...structuredClone(duplicate), createdNew: false };
       }
       const goalId = goalIdFor(input);
       const task: WorkspaceTask = {
@@ -2308,7 +2311,7 @@ export function createMockApi(
       };
       state.tasks = [task, ...state.tasks];
       persist();
-      return structuredClone(task);
+      return { ...structuredClone(task), createdNew: true };
     },
 
     async updateWorkspaceTask(input: UpdateWorkspaceTaskInput): Promise<WorkspaceTask> {
