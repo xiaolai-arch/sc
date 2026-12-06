@@ -44,7 +44,7 @@ test('retries the failed turn from the error banner instead of only refreshing',
   );
 });
 
-test('keeps the draft when the message never reaches the conversation', async () => {
+test('keeps an unsent message in the recovery queue and restores it as a draft', async () => {
   localStorage.clear();
   const api = createMockApi(localStorage, { streamPace: 0.01 });
   api.createConversation = async () => {
@@ -59,5 +59,11 @@ test('keeps the draft when the message never reaches the conversation', async ()
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
 
   expect(await screen.findByText(/写入失败/)).toBeInTheDocument();
+  expect(await screen.findByLabelText('待恢复的消息内容')).toHaveTextContent('这句话不能丢');
+  expect(screen.getByLabelText('向阿咲提问')).toHaveValue('');
+
+  await userEvent.click(screen.getByRole('button', { name: '恢复到原对话' }));
+
   expect(screen.getByLabelText('向阿咲提问')).toHaveValue('这句话不能丢');
+  expect(screen.queryByLabelText('待恢复的消息内容')).not.toBeInTheDocument();
 });
